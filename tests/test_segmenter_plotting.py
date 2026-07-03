@@ -60,7 +60,7 @@ def _fit_wide():
 def test_wide_tree_auto_sizes_and_writes(tmp_path):
     seg = _fit_wide()
     # auto figsize / auto fonts path; must not raise and must produce a real file
-    fig = seg.plot(str(tmp_path / "wide.png"))
+    fig, _layout = seg.plot(str(tmp_path / "wide.png"))
     w, h = fig.get_size_inches()
     assert w <= 55.0 and w >= 8.0 and h >= 5.0
     assert (tmp_path / "wide.png").stat().st_size > 0

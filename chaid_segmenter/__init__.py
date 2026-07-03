@@ -7,7 +7,9 @@ A thin wrapper over the in-repo ``CHAID`` package that:
 * builds a CHAID tree on the binned predictors,
 * exposes terminal nodes as interpretable segments with rate / population /
   population share / lift,
-* renders a static matplotlib + seaborn tree (node = population, branch = choice).
+* renders a static matplotlib + seaborn tree (node = population, branch = choice),
+* exposes the full tree (every node, not just terminals) as a raw DataFrame
+  (``tree_frame``) or nested dict (``tree_dict``) for building custom plots.
 """
 from .binning import (
     Binner,
@@ -34,4 +36,4 @@ __all__ = [
     "make_binner",
 ]
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

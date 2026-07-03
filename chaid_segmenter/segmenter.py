@@ -373,6 +373,29 @@ class ChaidSegmenter:
 
         return TreePlotter(self).render(path=path, **kwargs)
 
+    def tree_frame(self):
+        """All tree nodes (not just terminals) as a tidy ``DataFrame``.
+
+        One row per node with its split/branch info, population, rate, lift
+        and layout position (``x``, ``y``) -- the same data ``plot()`` draws,
+        for building a custom plot or graph of the tree.
+        """
+        self._require_fit()
+        from .export import build_node_records
+
+        return pd.DataFrame(build_node_records(self))
+
+    def tree_dict(self):
+        """The tree as a nested ``dict`` (root -> ``children`` -> ...).
+
+        Same per-node fields as :meth:`tree_frame`, for hierarchical /
+        JSON-based plotting libraries (D3, Plotly treemap, NetworkX, etc.).
+        """
+        self._require_fit()
+        from .export import build_node_tree
+
+        return build_node_tree(self)
+
     # -- loaders ----------------------------------------------------------
     @classmethod
     def from_csv(cls, path, target, predictors=None, *, read_csv_kwargs=None,

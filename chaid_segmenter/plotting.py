@@ -185,4 +185,4 @@ class TreePlotter:
 
         if path is not None:
             fig.savefig(path, bbox_inches="tight", dpi=dpi)
-        return fig
+        return fig, layout

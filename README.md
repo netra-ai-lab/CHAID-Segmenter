@@ -73,6 +73,8 @@ seg.summary()                         # tidy DataFrame, highest rate first
 seg.segments()                        # list[Segment]
 seg.predict(df_new)                   # assign rows to terminal segments
 seg.plot("tree.png")                  # static matplotlib/seaborn chart
+seg.tree_frame()                      # raw tree, one row per node -- DataFrame
+seg.tree_dict()                       # raw tree, nested dict -- for custom plots/graphs
 ```
 
 Load and fit in a single call:
@@ -149,6 +151,29 @@ Each node shows its population (count + % of total) and rate; each branch is
 labelled with the choice that leads into it; node colour encodes the rate:
 
 ![CHAID segmentation tree](https://raw.githubusercontent.com/NDarayut/CHAID-Segmenter/main/docs/segmentation_example.png)
+
+### `seg.tree_frame()` / `seg.tree_dict()`
+
+Everything `plot()` draws, as data instead of a picture — one row/dict per
+tree node (internal *and* terminal, not just the final segments), with the
+same split variable, incoming-branch condition, population, rate, lift and
+layout position (`x`, `y`) used to render the chart above. Use these to build
+your own plot (Plotly, Graphviz, D3, NetworkX, ...):
+
+```python
+>>> seg.tree_frame().head()
+   node_id  parent_id  depth  is_terminal split_variable branch_variable    branch_label  population  population_pct   rate  lift   x    y  children
+0        0       None      0        False            age           None            None      8000.0          1.0000 0.2430  1.00 3.5  0.0  [1, 2]
+1        1          0      1         True           None            age       age < 25      1200.0          0.1500 0.4830  1.99 1.0 -1.0        []
+2        2          0      1        False         score            age      age >= 25      6800.0          0.8500 0.2010  0.83 4.5 -1.0  [3, 4]
+
+>>> seg.tree_dict()
+{'node_id': 0, 'parent_id': None, 'split_variable': 'age', 'branch_label': None,
+ 'rate': 0.243, ..., 'children': [{'node_id': 1, 'branch_label': 'age < 25', ...}, ...]}
+```
+
+`tree_dict()` is plain nested dicts/lists (`json.dumps`-able), so it drops
+straight into JSON-based/hierarchical viz libraries.
 
 ### `seg.predict(df, with_rate=True)`
 
@@ -243,8 +268,12 @@ since the tool can't tell a meaningful id from a row identifier like `ACCOUNT_ID
 - `summary()` — segments as a tidy `DataFrame`.
 - `segment_rates` — `{node_id: rate}` for the terminal nodes.
 - `predict(df, with_rate=False)` — terminal `node_id` per row (optionally with rate).
-- `plot(path=None, **kwargs)` — render the tree; returns the matplotlib figure and
+- `plot(path=None, **kwargs)` — render the tree; returns `(fig, layout)` and
   writes to `path` if given. Accepts `figsize`, `cmap`, `dpi`, font-size overrides.
+- `tree_frame()` — every tree node (not just terminals) as a tidy `DataFrame`,
+  for building a custom plot/graph of the tree.
+- `tree_dict()` — the tree as a nested `dict` (root → `children` → ...), for
+  hierarchical/JSON-based plotting libraries.
 - `ChaidSegmenter.from_csv(path, target, predictors, *, read_csv_kwargs=None, **kwargs)`
   and `from_parquet(...)` — load a file, construct and `fit` in one call.
 
