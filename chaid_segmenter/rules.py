@@ -37,7 +37,7 @@ def render_nominal(variable, data, max_cats=None):
 def render_predicate(variable, data, binner, max_cats=None):
     """Render a single ``{variable, data}`` condition as readable text."""
     if isinstance(binner, Binner):
-        return "{} {}".format(variable, binner.range_label(data))
+        return "{} {}".format(variable, binner.range_label(data, max_cats=max_cats))
     return render_nominal(variable, data, max_cats=max_cats)
 
 

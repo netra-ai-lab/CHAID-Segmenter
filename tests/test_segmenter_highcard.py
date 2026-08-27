@@ -31,16 +31,23 @@ def test_categorical_target_binner_groups_by_rate():
     assert rates == sorted(rates)
 
 
-def test_range_label_lists_members_capped():
+def test_range_label_lists_members_in_full_by_default():
     pytest.importorskip("optbinning")
     df = _make_df()
     b = CategoricalTargetBinner(max_bins=5).fit(df["member"].values, df["dpd"].values)
-    # the largest group should render as a capped "in {...}" list
+    # the largest group should render as an "in {...}" list with every member,
+    # no "+N" truncation, unless max_cats is explicitly passed
     biggest = max(b.code_to_cats, key=lambda c: len(b.code_to_cats[c]))
+    members = b.code_to_cats[biggest]
     label = b.range_label([biggest])
     assert label.startswith("in {")
-    if len(b.code_to_cats[biggest]) > 6:
-        assert "+" in label
+    assert "+" not in label
+    for m in members:
+        assert m in label
+
+    if len(members) > 6:
+        capped = b.range_label([biggest], max_cats=6)
+        assert "+{}".format(len(members) - 6) in capped
 
 
 def test_segmenter_uses_listed_high_cardinality_id():

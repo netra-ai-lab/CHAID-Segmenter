@@ -84,11 +84,14 @@ class Binner(ABC):
     def fit_transform(self, x, y=None):
         return self.fit(x, y).transform(x)
 
-    def range_label(self, codes):
+    def range_label(self, codes, max_cats=None):
         """Render a (possibly merged, contiguous) group of codes as one range.
 
         ``codes`` may contain the missing token; it is described separately and
-        appended with "or missing".
+        appended with "or missing". ``max_cats`` is accepted for interface
+        parity with :class:`CategoricalTargetBinner`'s override but is unused
+        here -- a numeric range only ever needs two numbers regardless of how
+        many raw values it spans.
         """
         numeric, has_missing = self._split_missing(codes)
         if not numeric:
@@ -341,7 +344,7 @@ class CategoricalTargetBinner(Binner):
                 out[i] = float(code)
         return out
 
-    def range_label(self, codes):
+    def range_label(self, codes, max_cats=None):
         numeric, has_missing = self._split_missing(codes)
         cats = []
         for c in sorted(set(numeric)):
@@ -349,10 +352,10 @@ class CategoricalTargetBinner(Binner):
         cats = sorted(set(cats))
         if not cats:
             return "is missing"
-        cap = 6
-        shown = ", ".join(cats[:cap])
-        if len(cats) > cap:
-            shown += ", +{}".format(len(cats) - cap)
+        if max_cats is not None and len(cats) > max_cats:
+            shown = ", ".join(cats[:max_cats]) + ", +{}".format(len(cats) - max_cats)
+        else:
+            shown = ", ".join(cats)
         fragment = "in {{{}}}".format(shown)
         if has_missing:
             fragment += " or missing"
