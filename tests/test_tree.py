@@ -704,7 +704,7 @@ class TestContinuousDependentVariable(TestCase):
         Check that a tree can be built with a continuous dependent variable
         """
         tree = CHAID.Tree.from_numpy(self.ndarr, self.random_arr, alpha_merge=0.999, max_depth=5, min_child_node_size=11, dep_variable_type='continuous', weights=self.wt, is_exhaustive=True)
-        assert round(tree.tree_store[0].p, 4) == 0.2942
+        assert round(tree.tree_store[0].p, 4) == 0.3089
         assert len(tree.tree_store) == 11
         # exhaustive mode is what makes every split binary -- which categories
         # end up on each side is data-dependent, the two-way shape is not
@@ -719,8 +719,8 @@ class TestContinuousDependentVariable(TestCase):
         which is not what a continuous CHAID segment is read for.
         """
         tree = CHAID.Tree.from_numpy(self.ndarr, self.normal_arr, alpha_merge=0.999, max_depth=5, min_child_node_size=11, dep_variable_type='continuous', weights=self.wt)
-        assert round(tree.tree_store[0].p, 4) == 0.076
-        assert len(tree.tree_store) == 5
+        assert round(tree.tree_store[0].p, 4) == 0.082
+        assert len(tree.tree_store) == 7
 
 
 class TestStringCategoricalDependentVariableForModelPrediction(TestCase):

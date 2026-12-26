@@ -1,9 +1,38 @@
+# Modified from Rambatino/CHAID by the CHAID-Segmenter project. See NOTICE.
 import collections as cl
 from .column import ContinuousColumn
 from .split import Split
 import numpy as np
 from scipy import stats
 from .invalid_split_reason import InvalidSplitReason
+
+def weighted_f_oneway(groups, weights):
+    """
+    One-way ANOVA F-test on weighted group means: the weighted least squares
+    F-test, with degrees of freedom counted in rows. It does not change when
+    every weight is multiplied by the same number, and equals
+    ``scipy.stats.f_oneway`` when the weights are all equal.
+    """
+    totals = np.array([np.sum(w) for w in weights], dtype=float)
+    df_between = len(groups) - 1
+    df_within = sum(len(g) for g in groups) - len(groups)
+    if (totals <= 0).any() or df_within <= 0:
+        return np.nan, np.nan
+    if all(np.ptp(g) == 0 for g in groups):
+        # no spread inside any group: identical, or perfectly separated
+        same = np.ptp(np.concatenate(groups)) == 0
+        return (np.nan, np.nan) if same else (np.inf, 0.0)
+
+    means = np.array([np.average(g, weights=w) for g, w in zip(groups, weights)])
+    grand_mean = np.average(means, weights=totals)
+    between = (totals * (means - grand_mean) ** 2).sum() / df_between
+    within = sum(
+        (w * (g - mean) ** 2).sum() for g, w, mean in zip(groups, weights, means)
+    ) / df_within
+    if within == 0:
+        return np.nan, np.nan
+    score = between / within
+    return score, stats.f.sf(score, df_between, df_within)
 
 def chisquare(n_ij, weighted):
     """
@@ -222,19 +251,30 @@ class Stats(object):
         # whenever their spreads matched. SPSS CHAID splits a continuous
         # dependent on the means, which is also the only thing the resulting
         # segments are read for.
-        sig_test = stats.f_oneway
-        response_set = dep.arr
-        if dep.weights is not None:
-            response_set = dep.arr * dep.weights
+        weighted = dep.weights is not None
+        if weighted:
+            all_weights = np.asarray(dep.weights, dtype=float)
+
+        def sig_test(keys):
+            groups = [keyed_set[key] for key in keys]
+            if weighted:
+                score, p = weighted_f_oneway(groups, [keyed_weights[key] for key in keys])
+            else:
+                score, p = stats.f_oneway(*groups)
+            # An undefined test (constant values, or a single row) shows no
+            # difference, so it has to count as a perfect match: NaN compares
+            # false with everything and would make the choice depend on order.
+            return (-np.inf, 1.0) if np.isnan(p) else (score, p)
 
         for i, ind_var in enumerate(ind):
             ind_var = ind_var.deep_copy()
             unique = np.unique(ind_var.arr)
-            keyed_set = {}
+            keyed_set, keyed_weights = {}, {}
 
             for col in unique:
-                matched_elements = np.compress(ind_var.arr == col, response_set)
-                keyed_set[col] = matched_elements
+                keyed_set[col] = np.compress(ind_var.arr == col, dep.arr)
+                if weighted:
+                    keyed_weights[col] = np.compress(ind_var.arr == col, all_weights)
 
             # Same three ordered rules as best_cat_heuristic_split -- size
             # first, then alpha_merge, then max_splits -- so the two paths
@@ -248,7 +288,7 @@ class Stats(object):
 
                 scored = []
                 for comb in combinations:
-                    score, p_split = sig_test(keyed_set[comb[0]], keyed_set[comb[1]])
+                    score, p_split = sig_test(comb)
                     scored.append((comb, score, p_split))
 
                 choice, split_score, highest_p_join = max(
@@ -280,7 +320,7 @@ class Stats(object):
                     # k groups, not the two-group N - 2 the pairwise variance
                     # test used to report
                     dof = len(np.concatenate(groups)) - len(groups)
-                    score, p_split = sig_test(*groups)
+                    score, p_split = sig_test(keyed_set)
 
                     temp_split = Split(i, ind_var.groups(), score, p_split, dof, split_name=ind_var.name)
 
@@ -306,8 +346,9 @@ class Stats(object):
 
                 ind_var.group(choice[0], choice[1])
 
-                keyed_set[choice[0]] = np.concatenate((keyed_set[choice[1]], keyed_set[choice[0]]))
-                del keyed_set[choice[1]]
+                for keyed in (keyed_set, keyed_weights) if weighted else (keyed_set,):
+                    keyed[choice[0]] = np.concatenate((keyed[choice[1]], keyed[choice[0]]))
+                    del keyed[choice[1]]
 
         if split.valid():
             split.sub_split_values(ind[split.column_id].metadata)

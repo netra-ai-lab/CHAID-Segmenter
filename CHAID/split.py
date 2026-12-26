@@ -1,3 +1,4 @@
+# Modified from Rambatino/CHAID by the CHAID-Segmenter project. See NOTICE.
 class Split(object):
     """
     A potential split for a node in to produce children
@@ -56,7 +57,7 @@ class Split(object):
     def column(self):
         if not self.valid():
             return None
-        return self.split_name or str(self.column_id)
+        return str(self.column_id) if self.split_name is None else self.split_name
 
     @property
     def groupings(self):

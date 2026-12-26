@@ -15,10 +15,25 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from CHAID import Tree
+with warnings.catch_warnings():
+    # CHAID warns on import when the packages for its own graph are missing.
+    # Nothing here uses that graph, and rendering it names what to install.
+    warnings.filterwarnings("ignore", message="Imports of optional packages")
+    from CHAID import ContinuousColumn, NominalColumn, OrdinalColumn, Tree
 
 from . import metrics, rules
-from .binning import PassthroughNominal, make_binner
+from .binning import PassthroughNominal, _to_float, make_binner
+
+
+def _objects(series):
+    """The values as Python objects, so that ints, dates and strings keep their
+    own type next to each other and in the labels."""
+    return series.astype(object).to_numpy()
+
+
+def _is_numeric(series):
+    return (pd.api.types.is_numeric_dtype(series)
+            and not pd.api.types.is_bool_dtype(series))
 
 
 @dataclass
@@ -66,6 +81,7 @@ class ChaidSegmenter:
         The event value of a binary target (e.g. ``1``). When given, the tree is
         categorical and node ``rate`` is ``P(target == positive_class)``. When
         ``None`` the target is treated as continuous and ``rate`` is the mean.
+        Rows with a missing target (or weight) are left out, with a warning.
     default_numeric_method : str
         Binning method used for auto-inferred numeric predictors
         (``target``, ``equal_frequency`` or ``equal_width``). Default ``target``.
@@ -132,9 +148,7 @@ class ChaidSegmenter:
 
     def _infer_spec(self, df, col):
         series = df[col]
-        is_numeric = (pd.api.types.is_numeric_dtype(series)
-                      and not pd.api.types.is_bool_dtype(series))
-        if is_numeric:
+        if _is_numeric(series):
             return self._numeric_default_spec()
         # A high-cardinality categorical (e.g. a member/institution ID) is grouped
         # by the target rather than left as hundreds of nominal categories.
@@ -148,6 +162,11 @@ class ChaidSegmenter:
         if self.weight is not None:
             reserved.add(self.weight)
 
+        if isinstance(self.predictors, (dict, list, tuple, set)):
+            for col in self.predictors:
+                if col not in df.columns:
+                    raise KeyError("predictor {!r} not found in DataFrame.".format(col))
+
         spec_map = {}
         if self.predictors is None:
             for col in df.columns:
@@ -159,9 +178,7 @@ class ChaidSegmenter:
                         "Auto-predictors: skipping constant/all-missing column "
                         "{!r}.".format(col), stacklevel=2)
                     continue
-                is_numeric = (pd.api.types.is_numeric_dtype(series)
-                              and not pd.api.types.is_bool_dtype(series))
-                if not is_numeric and series.nunique(dropna=True) > self.max_nominal_cardinality:
+                if not _is_numeric(series) and series.nunique(dropna=True) > self.max_nominal_cardinality:
                     warnings.warn(
                         "Auto-predictors: skipping high-cardinality column {!r} "
                         "({} distinct > max_nominal_cardinality={}).".format(
@@ -190,18 +207,56 @@ class ChaidSegmenter:
                 "predictors must be a dict, a list of column names, or None; "
                 "got {}".format(type(self.predictors).__name__))
 
-        for col in spec_map:
-            if col not in df.columns:
-                raise KeyError("predictor {!r} not found in DataFrame.".format(col))
         if not spec_map:
             raise ValueError("No usable predictors were resolved.")
         return spec_map
 
     # -- fitting ----------------------------------------------------------
+    def _usable_rows(self, df):
+        """Drop the rows that have no target or no weight, and say so."""
+        columns = [self.target] + ([self.weight] if self._weighted else [])
+        keep = df[columns].notna().all(axis=1).to_numpy()
+        if not keep.any():
+            raise ValueError("No row has a value in {}.".format(
+                " and ".join(repr(c) for c in columns)))
+        if not keep.all():
+            warnings.warn(
+                "Leaving out {} of {} rows with no value in {}.".format(
+                    int((~keep).sum()), len(df), " or ".join(repr(c) for c in columns)),
+                stacklevel=3)
+            df = df[keep]
+        return df
+
+    def _weights(self, df):
+        if not self._weighted:
+            return None
+        weights = _to_float(df[self.weight], self.weight)
+        if not np.isfinite(weights).all() or (weights < 0).any():
+            raise ValueError(
+                "weight {!r} has negative or infinite values.".format(self.weight))
+        if weights.sum() == 0:
+            raise ValueError("weight {!r} adds up to zero.".format(self.weight))
+        return weights
+
+    def _continuous_target(self, df):
+        try:
+            values = _to_float(df[self.target], self.target)
+        except ValueError as exc:
+            raise ValueError(
+                "target {!r} is not numeric. Set positive_class to the value that "
+                "counts as the event.".format(self.target)) from exc
+        if not np.isfinite(values).all():
+            raise ValueError("target {!r} has infinite values.".format(self.target))
+        return values
+
     def fit(self, df):
         """Fit binners and build the CHAID tree from a pandas DataFrame."""
         if self.target not in df.columns:
             raise KeyError("target {!r} not found in DataFrame.".format(self.target))
+        if self._weighted and self.weight not in df.columns:
+            raise KeyError("weight {!r} not found in DataFrame.".format(self.weight))
+        df = self._usable_rows(df)
+        weights = self._weights(df)
         if self.mode == "binary":
             uniques = pd.unique(df[self.target].dropna())
             if self.positive_class not in set(uniques):
@@ -212,18 +267,20 @@ class ChaidSegmenter:
                     )
                 )
 
+            target_vals = _objects(df[self.target])
+            observed = NominalColumn(target_vals, weights=weights)
+        else:
+            target_vals = self._continuous_target(df)
+            observed = ContinuousColumn(target_vals, weights=weights)
+
         self.resolved_predictors = self._resolve_predictors(df)
 
-        work = {}
-        i_variables = {}
+        columns = []
         self.binners, self.var_types = {}, {}
-        target_vals = df[self.target].values
         for col, spec in self.resolved_predictors.items():
-            is_numeric = (pd.api.types.is_numeric_dtype(df[col])
-                          and not pd.api.types.is_bool_dtype(df[col]))
             binner = make_binner(
                 spec, name=col, mode=self.mode, positive_class=self.positive_class,
-                is_numeric=is_numeric,
+                is_numeric=_is_numeric(df[col]),
             )
             if isinstance(binner, PassthroughNominal):
                 n_cats = df[col].nunique(dropna=True)
@@ -233,39 +290,33 @@ class ChaidSegmenter:
                         "slow and the splits unwieldy. Use {{'method': 'target'}} to "
                         "group it by the target rate.".format(col, n_cats),
                         stacklevel=2)
-                work[col] = df[col].values
-                i_variables[col] = "nominal"
+                columns.append(NominalColumn(_objects(df[col]), name=col))
                 self.var_types[col] = "nominal"
             else:
-                binner.fit(df[col].values, target_vals)
-                work[col] = binner.transform(df[col].values)
-                i_variables[col] = "ordinal"
+                codes = binner.fit(df[col], target_vals).transform(df[col])
+                # a bin can be empty, here or further down the tree, and must
+                # not stop the bins on either side of it from merging
+                columns.append(OrdinalColumn(codes, name=col, bridge_gaps=True))
                 self.var_types[col] = "ordinal"
             self.binners[col] = binner
 
-        work[self.target] = target_vals
-        if self.weight is not None:
-            work[self.weight] = df[self.weight].values
-        work_df = pd.DataFrame(work, index=df.index)
-
-        dep_type = "categorical" if self.mode == "binary" else "continuous"
-        # Binned columns carry NaN for missing values, which CHAID casts to its
-        # int "<missing>" sentinel -- numpy flags that cast as 'invalid value';
-        # it is expected and handled, so silence it around the tree build.
-        with np.errstate(invalid="ignore"):
-            self.tree = Tree.from_pandas_df(
-                work_df, i_variables, self.target,
-                alpha_merge=self.alpha_merge, max_depth=self.max_depth,
-                min_parent_node_size=self._effective_min_parent(),
-                min_child_node_size=self.min_child_node_size,
-                split_threshold=self.split_threshold, weight=self.weight,
-                dep_variable_type=dep_type, max_splits=self.max_splits,
-            )
+        # weighted chi-square divides empty cells by themselves on purpose
+        with np.errstate(divide="ignore", invalid="ignore"):
+            self.tree = Tree(columns, observed, {
+                "alpha_merge": self.alpha_merge,
+                "max_depth": self.max_depth,
+                "min_parent_node_size": self._effective_min_parent(),
+                "min_child_node_size": self.min_child_node_size,
+                "split_threshold": self.split_threshold,
+                "max_splits": self.max_splits,
+            })
             _ = self.tree.tree_store  # force build
 
         root = self.tree.tree_store[0]
         self.root_total = metrics.node_population(root, weighted=self._weighted)
         self.overall_rate = metrics.node_rate(root, self.mode, self.positive_class)
+        if self.mode == "continuous" and abs(self.overall_rate) < 1e-12 * root.members["s.t.d"]:
+            self.overall_rate = 0.0  # zero up to rounding, so lift is undefined
         self._terminals = [
             (node.node_id, self.tree.classification_rules(node)[0]["rules"])
             for node in self.tree if node.is_terminal
@@ -301,7 +352,7 @@ class ChaidSegmenter:
         if sort_by_rate:
             out.sort(key=lambda s: (np.isnan(s.rate), -s.rate))
         if as_dict:
-            return [asdict(s) for s in out]
+            return [metrics.none_if_nan(asdict(s)) for s in out]
         return out
 
     def summary(self, sort_by_rate=True, as_dict=False):
@@ -323,7 +374,7 @@ class ChaidSegmenter:
             for s in segs
         ]
         if as_dict:
-            return records
+            return [metrics.none_if_nan(r) for r in records]
         return pd.DataFrame(records)
 
     @property
@@ -333,12 +384,16 @@ class ChaidSegmenter:
 
     # -- prediction -------------------------------------------------------
     def _transform_frame(self, df):
+        absent = [col for col in self.binners if col not in df.columns]
+        if absent:
+            raise KeyError("predictor column(s) {} not found in DataFrame.".format(
+                ", ".join(repr(c) for c in absent)))
         out = {}
         for col, binner in self.binners.items():
             if isinstance(binner, PassthroughNominal):
-                out[col] = df[col].values
+                out[col] = _objects(df[col])
             else:
-                out[col] = binner.transform(df[col].values)
+                out[col] = binner.transform(df[col])
         return pd.DataFrame(out, index=df.index)
 
     def _rule_mask(self, work_df, rule_list):
@@ -366,8 +421,11 @@ class ChaidSegmenter:
         plain (JSON-serializable) dict keyed by the input ``df``'s index --
         ``{index: node_id}``, or ``{index: {"node_id": ..., "rate": ...}}``
         when combined with ``with_rate=True`` -- instead of a Series/DataFrame.
+        A row without a segment gets ``None``.
         """
         self._require_fit()
+        if as_dict and not df.index.is_unique:
+            raise ValueError("as_dict=True needs a unique index: rows would be lost.")
         work_df = self._transform_frame(df)
         node_ids = pd.Series(pd.NA, index=df.index, dtype="object")
         for node_id, rule_list in self._terminals:
@@ -376,13 +434,17 @@ class ChaidSegmenter:
         node_ids = node_ids.astype("Int64")
         if not with_rate:
             if as_dict:
-                return node_ids.to_dict()
+                return {i: None if pd.isna(v) else int(v) for i, v in node_ids.items()}
             return node_ids
         rate_map = self.segment_rates
         out = pd.DataFrame({"node_id": node_ids}, index=df.index)
         out["rate"] = node_ids.map(rate_map).astype(float)
         if as_dict:
-            return out.to_dict(orient="index")
+            return {
+                i: {"node_id": None, "rate": None} if pd.isna(node_id)
+                else {"node_id": int(node_id), "rate": float(rate)}
+                for i, node_id, rate in zip(out.index, out["node_id"], out["rate"])
+            }
         return out
 
     # -- visualisation ----------------------------------------------------
@@ -406,7 +468,7 @@ class ChaidSegmenter:
 
         records = build_node_records(self)
         if as_dict:
-            return records
+            return [metrics.none_if_nan(r) for r in records]
         return pd.DataFrame(records)
 
     def tree_dict(self):
@@ -438,7 +500,7 @@ class ChaidSegmenter:
         except ImportError as exc:  # pragma: no cover - exercised via message
             raise ImportError(
                 "Reading Parquet needs a parquet engine. Install it with "
-                "`pip install 'CHAID[parquet]'` or `pip install pyarrow`."
+                "`pip install 'chaid-segmenter[parquet]'` or `pip install pyarrow`."
             ) from exc
         seg = cls(target=target, predictors=predictors, **segmenter_kwargs)
         return seg.fit(df)

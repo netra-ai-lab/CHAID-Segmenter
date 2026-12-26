@@ -83,8 +83,7 @@ def test_predict_unseen_category_is_na():
     pytest.importorskip("optbinning")
     df = _make_df()
     seg = _fit(df)
-    new = df.head(5).copy()
-    new["region"] = "ZZ"  # never seen during fit
-    pred = seg.predict(new)
-    # rows whose only distinguishing path needs region=ZZ may be unassigned
-    assert pred.isna().any() or (pred.notna().all())
+    # Only young customers are split by region, so only they need a known one.
+    young, older = df[df["age"] < 20].head(5), df[df["age"] > 60].head(5)
+    assert seg.predict(young.assign(region="ZZ")).isna().all()
+    assert seg.predict(older.assign(region="ZZ")).notna().all()

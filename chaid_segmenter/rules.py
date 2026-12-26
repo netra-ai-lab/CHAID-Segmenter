@@ -8,7 +8,7 @@ original categories.
 """
 from __future__ import annotations
 
-import numpy as np
+import pandas as pd
 
 from .binning import MISSING_LABEL, Binner
 
@@ -16,7 +16,7 @@ from .binning import MISSING_LABEL, Binner
 def is_missing(value):
     if isinstance(value, str):
         return value == MISSING_LABEL
-    return isinstance(value, float) and np.isnan(value)
+    return bool(pd.isna(value))
 
 
 def render_nominal(variable, data, max_cats=None):
@@ -25,14 +25,8 @@ def render_nominal(variable, data, max_cats=None):
     Missing values are described the same way Binner.range_label() does for
     binned predictors: a branch that's purely missing renders as
     "<variable> is missing", and a branch merging real categories with
-    missing appends " or missing" to the category fragment. Previously this
-    stuffed the literal string "missing" into the category list itself
-    (e.g. a pure-missing branch rendered as "<variable> = missing") --
-    indistinguishable, once rendered, from a real category actually named
-    "missing", and impossible for a consumer re-parsing the label (see
-    diagnostic_analytics backend's parse_bin_rule) to tell apart from SQL
-    NULL. That silently turned "is this value missing" into "does this
-    column literally equal the string 'missing'", which matches nothing.
+    missing appends " or missing" to the category fragment. That keeps a
+    missing value distinct from a real category that is named "missing".
     """
     cats = [c for c in data if not is_missing(c)]
     has_missing = any(is_missing(c) for c in data)

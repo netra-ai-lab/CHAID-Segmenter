@@ -115,24 +115,21 @@ class TestContinuousStats(TestCase):
             self.ndarr,
             CHAID.ContinuousColumn(self.random_arr, weights=self.wt)
         )
-        assert round(split.score, 4) == 1.1102
-        assert round(split.p, 4) == 0.2942
+        assert round(split.score, 4) == 1.0443
+        assert round(split.p, 4) == 0.3089
         assert split.dof == 118.
 
     def test_p_and_chi_values_for_normal_data_weighted(self):
         """
-        Check F and p value against hand calculated values
-
-        The winning split here keeps four groups, so the denominator degrees
-        of freedom are 120 - 4 rather than 120 - 2.
+        Check F and p value against a weighted least squares fit
         """
         split = self.stats_normal_data.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.normal_arr, weights=self.wt)
         )
-        assert round(split.score, 4) == 2.8143
-        assert round(split.p, 4) == 0.0423
-        assert split.dof == 116.
+        assert round(split.score, 4) == 6.5754
+        assert round(split.p, 4) == 0.0116
+        assert split.dof == 118.
 
     def test_p_and_chi_values_for_random_data_max_splits(self):
         """

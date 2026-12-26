@@ -15,13 +15,11 @@ def _is_continuous_members(members):
 
 
 def node_population(node, weighted=False):
-    """Population of a node: row count, or weighted total when requested.
-
-    Weighted totals are only available for categorical targets (from the
-    weighted member sums); continuous targets fall back to the row count.
-    """
+    """Population of a node: row count, or weighted total when requested."""
     members = node.members
-    if weighted and not _is_continuous_members(members):
+    if weighted:
+        if _is_continuous_members(members):
+            return float(node.dep_v.weights.sum())
         return float(sum(members.values()))
     return float(len(node.indices))
 
@@ -35,6 +33,12 @@ def node_rate(node, mode, positive_class=None):
     if total == 0:
         return float("nan")
     return float(members.get(positive_class, 0)) / float(total)
+
+
+def none_if_nan(record):
+    """Copy a record with NaN as ``None``: strict JSON has no NaN."""
+    return {key: None if isinstance(value, float) and math.isnan(value) else value
+            for key, value in record.items()}
 
 
 def node_stats(node, root_total, overall_rate, mode, positive_class=None,

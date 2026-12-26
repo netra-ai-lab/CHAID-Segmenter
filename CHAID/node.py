@@ -1,3 +1,4 @@
+# Modified from Rambatino/CHAID by the CHAID-Segmenter project. See NOTICE.
 from .split import Split
 from .column import ContinuousColumn
 import numpy as np
@@ -97,9 +98,15 @@ class Node(object):
         if self._members is None:
             dep_v = self.dep_v
             if isinstance(dep_v, ContinuousColumn):
+                arr, weights = dep_v.arr, dep_v.weights
+                if weights is None or np.sum(weights) == 0:
+                    mean, std = arr.mean(), arr.std()
+                else:
+                    mean = np.average(arr, weights=weights)
+                    std = np.sqrt(np.average((arr - mean) ** 2, weights=weights))
                 self._members = {
-                    'mean': convert_to_python_type(self.dep_v.arr.mean()),
-                    's.t.d': convert_to_python_type(self.dep_v.arr.std())
+                    'mean': convert_to_python_type(mean),
+                    's.t.d': convert_to_python_type(std)
                 }
             else:
                 metadata = dep_v.metadata

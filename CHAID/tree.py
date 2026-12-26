@@ -1,3 +1,4 @@
+# Modified from Rambatino/CHAID by the CHAID-Segmenter project. See NOTICE.
 import numpy as np
 from math import ceil
 from treelib import Tree as TreeLibTree
@@ -37,7 +38,13 @@ class Tree(object):
         if 0 < min_parent_node_size < 1:
             min_parent_node_size = int(ceil(min_parent_node_size * data_size))
         if 0 < min_child_node_size < 1:
-            min_child_node_size = int(ceil(min_child_node_size * data_size))
+            weights = dependent_column.weights
+            if weights is not None and not isinstance(dependent_column, ContinuousColumn):
+                # a weighted categorical split compares child sizes by weight,
+                # so the fraction has to be of the total weight, not of the rows
+                min_child_node_size = min_child_node_size * float(np.sum(weights))
+            else:
+                min_child_node_size = int(ceil(min_child_node_size * data_size))
 
         # Save away the parameters and configurations.
         self.max_depth = config.get('max_depth', 2)
@@ -170,7 +177,7 @@ class Tree(object):
         ind_df = df[list(i_variables.keys())]
         ind_values = ind_df.values
         dep_values = df[d_variable].values
-        weights = df[weight] if weight is not None else None
+        weights = df[weight].values if weight is not None else None
         return Tree.from_numpy(ind_values, dep_values, alpha_merge, max_depth, min_parent_node_size,
                     min_child_node_size, list(ind_df.columns.values), split_threshold, weights,
                     list(i_variables.values()), dep_variable_type, is_exhaustive, max_splits)
@@ -287,7 +294,7 @@ class Tree(object):
         terminal node where that row fell
         """
         if isinstance(self.observed, ContinuousColumn):
-            return ValueError("Cannot make model predictions on a continuous scale")
+            raise ValueError("Cannot make model predictions on a continuous scale")
         pred = np.zeros(self.data_size).astype('object')
         for node in self:
             if node.is_terminal:
