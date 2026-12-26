@@ -9,8 +9,10 @@ implementation of the Chi-Squared Automatic Interaction Detection decision tree:
     https://github.com/Rambatino/CHAID
     Licensed under the Apache License, Version 2.0 (see LICENSE.txt).
 
-The bundled CHAID source under `CHAID/` is included without modification and is
-used as the underlying tree-building engine.
+The bundled CHAID source under `CHAID/` is used as the underlying tree-building
+engine. It has been modified from the upstream version. The changed files are
+`column.py`, `graph.py`, `node.py`, `split.py`, `stats.py` and `tree.py`; the
+changes are listed in CHANGELOG.md.
 
 The `chaid_segmenter/` package — automatic predictor binning, KPI segmentation,
 and the matplotlib/seaborn visualisation built on top of CHAID — is an original

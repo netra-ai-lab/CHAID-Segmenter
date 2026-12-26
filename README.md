@@ -1,121 +1,141 @@
-# CHAID Segmentation
+<div align="center">
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/CHAID-Segmenter/main/assets/netra-logo.png" height="64" alt="Netra Lab" />
+</div>
 
-A self-contained Python package for **population segmentation** using
-[CHAID](https://en.wikipedia.org/wiki/CHAID) decision trees. You give it a
-KPI/target and a set of predictors; it **auto-bins** the continuous predictors,
-grows a CHAID tree, and hands back interpretable **segments** with an event rate
-(or mean), population, population share and lift — plus a static tree chart where
-each **node is a population** and each **branch is a choice**.
+<hr>
 
-It is built for the workflow: *"input a KPI, generate a tree, read off the
-high/low segments of the customer base."* For example, for a `90+DPD` target:
+<p align="center">
+  <a href="https://github.com/netra-ai-lab/CHAID-Segmenter"><b>GitHub</b></a> |
+  <a href="https://pypi.org/project/chaid-segmenter/"><b>PyPI</b></a> |
+  <a href="https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/examples/dpd_segmentation.py"><b>Example</b></a> |
+  <a href="https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/CHANGELOG.md"><b>Changelog</b></a>
+</p>
 
-> **age < 25 AND region = Phnom Penh AND bank = ABA → 60% 90+DPD rate, 10% of population, 2.5x lift**
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.9%2B-e75f1b?labelColor=4f2724&logo=python&logoColor=f5efe5" alt="Python 3.9+" />
+  <img src="https://img.shields.io/badge/Targets-binary%20%7C%20continuous-e75f1b?labelColor=4f2724" alt="Binary and continuous targets" />
+  <img src="https://img.shields.io/badge/License-Apache%202.0-e75f1b?labelColor=4f2724" alt="Apache 2.0 license" />
+</p>
 
-The CHAID tree engine is **bundled in this repository** — there is no external
-`CHAID` dependency to install. It is based on the
-[Rambatino/CHAID](https://github.com/Rambatino/CHAID) project (Apache 2.0); see
-[Credits & License](#credits--license).
+<h2>
+<p align="center">
+  CHAID Segmenter: Readable Population Segments from a Table
+</p>
+</h2>
 
-## Features
+<p align="center">
+  Give it a target and some predictors. It returns the groups with the highest and lowest rates, each described by a plain rule.
+</p>
 
-- **Automatic binning** of continuous predictors — supervised (target-based),
-  equal-width, equal-frequency (quantile) or manual cut points, chosen per variable.
-- **Binary and continuous KPIs** — node rate is the event rate `P(target = positive)`
-  for a binary target, or the mean for a continuous target.
-- **Interpretable segments** — every terminal node becomes a readable rule with
-  rate, population, population share and lift.
-- **Static visualisation** (matplotlib + seaborn) — node = population, branch =
-  choice, colour = rate.
-- **Predict / score** new data by re-applying the fitted bins and rules.
-- **Load straight from CSV or Parquet** with one call.
+## 1. Overview
 
-## Installation
+CHAID Segmenter answers questions like "which customers are most likely to fall 90 days behind on a loan?". It bins your numeric columns, grows a [CHAID](https://en.wikipedia.org/wiki/CHAID) decision tree, and turns each end of the tree into a segment you can read:
 
-Requires **Python 3.9+**. Install from this repository:
+> **age < 24.9859 AND score < 550**: 48.3% rate, 6.6% of the population, 1.99x the overall rate
 
-```bash
-pip install .                       # core (numpy, pandas, scipy, matplotlib, seaborn, ...)
-pip install '.[segmenter-target]'   # + optbinning, for method="target" (supervised binning)
-pip install '.[parquet]'            # + pyarrow, for ChaidSegmenter.from_parquet
+```
+table -> bin numeric columns -> CHAID tree -> segments (rule, rate, population, lift) -> table / chart / JSON / predictions
 ```
 
-`matplotlib` and `seaborn` are core dependencies (binning + plotting). `optbinning`
-and `pyarrow` are only needed for target-based binning and Parquet loading
-respectively, and are imported lazily with a clear error if missing.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/CHAID-Segmenter/main/assets/segmentation-tree.png" width="1000" alt="A CHAID tree that splits 8,000 synthetic loans by score, age and bank" />
+</p>
+<p align="center"><i>Figure 1: The tree for the synthetic loan book in <code>examples/dpd_segmentation.py</code>. Each box is a group of loans, each label is the choice that leads to it, and a darker colour means a higher rate.</i></p>
 
-## How to use
+- **Automatic binning.** Supervised, equal width, equal frequency, or your own cut points, chosen per column.
+- **Two kinds of target.** The rate of an event (binary) or the mean of a number (continuous).
+- **Missing values.** They are kept as their own group, or merged with the group they behave like.
+- **Weights.** An optional weight column is used in the tests, rates and populations.
+- **Scoring.** The fitted bins and rules can be applied to new rows.
+
+## 2. Quick start
+
+```bash
+pip install chaid-segmenter optbinning
+```
+
+This example makes its own data, so you can paste it as is:
+
+```python
+import numpy as np
+import pandas as pd
+from chaid_segmenter import ChaidSegmenter
+
+rng = np.random.default_rng(0)
+df = pd.DataFrame({
+    "age": rng.integers(18, 70, 5000),
+    "region": rng.choice(["North", "South", "East"], 5000),
+})
+risk = np.where((df["age"] < 30) & (df["region"] == "North"), 0.5, 0.1)
+df["late"] = (rng.random(5000) < risk).astype(int)
+
+seg = ChaidSegmenter(target="late", positive_class=1).fit(df)
+print(seg.summary().to_string(index=False))
+seg.plot("tree.png")
+```
+
+```
+ node_id                            description  population  population_pct     rate     lift
+       3          region = North AND age < 30.5       415.0          0.0830 0.465060 3.533892
+       2 region in {East, South} AND age < 30.5       829.0          0.1658 0.106152 0.806626
+       4                            age >= 30.5      3756.0          0.7512 0.100373 0.762711
+```
+
+## 3. Install
+
+| Command | What you get |
+| :--- | :--- |
+| `pip install chaid-segmenter optbinning` | The release on PyPI, with supervised binning |
+| `pip install "chaid-segmenter[segmenter-target] @ git+https://github.com/netra-ai-lab/CHAID-Segmenter.git"` | The current code from GitHub |
+| `pip install -e ".[segmenter-target,parquet,test]"` | A checkout, for development |
+
+It needs Python 3.9 or newer. The CHAID engine is included, so don't install the separate `CHAID` package next to it: both use the import name `CHAID`.
+
+The extras below work when you install from GitHub. The 2.0.0 release on PyPI was published without them, so install the packages by name there.
+
+| Extra | Installs | Needed for |
+| :--- | :--- | :--- |
+| `segmenter-target` | optbinning | `method="target"`, which is also the default for numeric columns you don't configure |
+| `parquet` | pyarrow | `ChaidSegmenter.from_parquet` |
+| `graph` | graphviz, plotly, colorlover, kaleido | `CHAID.Tree.render`, the engine's own chart. Also needs the [Graphviz](https://graphviz.org/download/) program. `seg.plot` doesn't need any of this. |
+
+Without optbinning, set `default_numeric_method="equal_frequency"`, or give each numeric column a method.
+
+## 4. Usage
+
+The outputs in this section come from the synthetic loan book in [`examples/dpd_segmentation.py`](https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/examples/dpd_segmentation.py), saved as `loan_book.csv`. Running that script prints the summary and draws the tree.
 
 ```python
 import pandas as pd
 from chaid_segmenter import ChaidSegmenter
 
-df = pd.read_csv("loan_book.csv")     # columns: age, income, tenure, score, region, bank, dpd90
+df = pd.read_csv("loan_book.csv")   # age, income, tenure, score, region, bank, dpd90
 
 seg = ChaidSegmenter(
     target="dpd90",
-    positive_class=1,                                    # binary event-rate target
+    positive_class=1,
     predictors={
-        "age":    {"method": "target", "max_bins": 4},      # supervised (optbinning)
-        "income": {"method": "equal_width", "bins": 4},     # fixed-interval bins
-        "tenure": {"method": "equal_frequency", "bins": 4}, # quantile bins
+        "age":    {"method": "target", "max_bins": 4},
+        "income": {"method": "equal_width", "bins": 4},
+        "tenure": {"method": "equal_frequency", "bins": 4},
         "score":  {"method": "manual", "edges": [550, 650, 750]},
-        "region": {"method": "nominal"},                    # categorical, used as-is
-        "bank":   {"method": "nominal"},
+        "region": "nominal",
+        "bank":   "nominal",
     },
     max_depth=3,
-    min_child_node_size=0.02,         # int count, or a fraction of the dataset
-    alpha_merge=0.05,
-)
-seg.fit(df)
-
-seg.summary()                         # tidy DataFrame, highest rate first
-seg.segments()                        # list[Segment]
-seg.predict(df_new)                   # assign rows to terminal segments
-seg.plot("tree.png")                  # static matplotlib/seaborn chart
-seg.tree_frame()                      # raw tree, one row per node -- DataFrame
-seg.tree_dict()                       # raw tree, nested dict -- for custom plots/graphs
+    min_child_node_size=0.02,       # at least 2% of the rows in every group
+).fit(df)
 ```
 
-Load and fit in a single call:
+You can also load and fit in one call. `from_parquet` works the same way.
 
 ```python
-seg = ChaidSegmenter.from_csv("loan_book.csv", "dpd90", predictors, positive_class=1)
-seg = ChaidSegmenter.from_parquet("loan_book.parquet", "dpd90", predictors, positive_class=1)
+seg = ChaidSegmenter.from_csv("loan_book.csv", "dpd90", ["age", "score", "bank"], positive_class=1)
 ```
 
-A runnable, self-contained demo lives at
-[`examples/dpd_segmentation.py`](examples/dpd_segmentation.py).
+### 4.1 Read the segments
 
-### You don't have to spell out every predictor
-
-`predictors` accepts three forms — pick whichever is least effort:
-
-```python
-# 1. Full control: a spec (or method string) per column
-predictors={"age": {"method": "target", "max_bins": 4}, "region": "nominal"}
-
-# 2. Just the column names — the method is inferred from each column's dtype
-#    (numeric -> default_numeric_method, non-numeric -> nominal)
-predictors=["age", "income", "region", "bank"]
-
-# 3. Omit it entirely — auto-select every column except the target/weight
-ChaidSegmenter(target="dpd90", positive_class=1).fit(df)
-```
-
-In full-auto mode, constant columns and high-cardinality text columns (IDs, names,
-free text — anything with more than `max_nominal_cardinality` distinct values) are
-skipped automatically. You can always mix inference with overrides — e.g.
-`{"age": "auto", "score": {"method": "manual", "edges": [550, 650]}}` — and inspect
-what was chosen via `seg.resolved_predictors` after `fit`. Inferred numeric columns
-use `default_numeric_method` (default `"target"`, falling back gracefully if you
-prefer `"equal_frequency"`/`"equal_width"`).
-
-## Expected output
-
-### `seg.summary()`
-
-A `pandas.DataFrame`, one row per terminal segment, highest rate first:
+`seg.summary()` returns a DataFrame with one row per segment, highest rate first. The example script formats it like this:
 
 ```
  node_id                                                           description population population_pct  rate  lift
@@ -129,58 +149,15 @@ A `pandas.DataFrame`, one row per terminal segment, highest rate first:
       12 bank in {ACLEDA, Wing} AND age in [24.9859, 66.5531) AND score >= 550      2,273          28.4% 10.7% 0.44x
 ```
 
-### `seg.segments()`
+`seg.segments()` returns the same as `Segment` objects, with `node_id`, `description`, `rate`, `population`, `population_pct`, `lift` and `rules`.
 
-Each `Segment` is a small object you can read off directly:
+### 4.2 Score new rows
 
 ```python
-top = seg.segments()[0]
-top.description     # 'age < 24.9859 AND score < 550'
-top.rate            # 0.4830...   (48.3% 90+DPD rate)
-top.population      # 530.0
-top.population_pct  # 0.06625     (6.6% of the book)
-top.lift            # 1.99        (vs the 24.3% overall rate)
-top.node_id         # 2
-top.rules           # [{'variable': 'age', 'label': 'age < 24.9859', 'data': [...]},
-                    #  {'variable': 'score', 'label': 'score < 550', 'data': [...]}]
+seg.predict(df.head(), with_rate=True)
 ```
 
-### `seg.plot("tree.png")`
-
-Each node shows its population (count + % of total) and rate; each branch is
-labelled with the choice that leads into it; node colour encodes the rate:
-
-![CHAID segmentation tree](https://raw.githubusercontent.com/NDarayut/CHAID-Segmenter/main/docs/segmentation_example.png)
-
-### `seg.tree_frame()` / `seg.tree_dict()`
-
-Everything `plot()` draws, as data instead of a picture — one row/dict per
-tree node (internal *and* terminal, not just the final segments), with the
-same split variable, incoming-branch condition, population, rate, lift and
-layout position (`x`, `y`) used to render the chart above. Use these to build
-your own plot (Plotly, Graphviz, D3, NetworkX, ...):
-
-```python
->>> seg.tree_frame().head()
-   node_id  parent_id  depth  is_terminal split_variable branch_variable    branch_label  population  population_pct   rate  lift   x    y  children
-0        0       None      0        False            age           None            None      8000.0          1.0000 0.2430  1.00 3.5  0.0  [1, 2]
-1        1          0      1         True           None            age       age < 25      1200.0          0.1500 0.4830  1.99 1.0 -1.0        []
-2        2          0      1        False         score            age      age >= 25      6800.0          0.8500 0.2010  0.83 4.5 -1.0  [3, 4]
-
->>> seg.tree_dict()
-{'node_id': 0, 'parent_id': None, 'split_variable': 'age', 'branch_label': None,
- 'rate': 0.243, ..., 'children': [{'node_id': 1, 'branch_label': 'age < 25', ...}, ...]}
 ```
-
-`tree_dict()` is plain nested dicts/lists (`json.dumps`-able), so it drops
-straight into JSON-based/hierarchical viz libraries.
-
-### `seg.predict(df, with_rate=True)`
-
-Assigns every row to its terminal segment (and, optionally, that segment's rate):
-
-```python
->>> seg.predict(df_new, with_rate=True).head()
    node_id      rate
 0       11  0.223650
 1        4  0.378715
@@ -189,130 +166,95 @@ Assigns every row to its terminal segment (and, optionally, that segment's rate)
 4        4  0.378715
 ```
 
-Rows that match no segment (e.g. an unseen category at predict time) come back as `<NA>`.
+A row that fits no segment, for example because of a category the tree never saw, gets `<NA>`.
 
-## Binning methods
+### 4.3 Draw it, or draw your own
 
-Each predictor's `method` selects how it is turned into branches:
+`seg.plot("tree.png")` saves the chart. It accepts `figsize`, `cmap`, `dpi`, `node_fontsize`, `branch_fontsize` and `max_branch_categories`. Figure 1 uses `cmap="blend:#fbd5bd,#e75f1b,#4f2724"`.
 
-| `method` | Spec keys | Description |
-|----------|-----------|-------------|
-| `target` | `max_bins` | Supervised optimal binning via [optbinning](https://github.com/guillermo-navas-palencia/optbinning) — monotonic event rate. Works on **numeric** columns (rate-ordered ranges) and on **high-cardinality categoricals** (groups categories into rate tiers). Needs the `segmenter-target` extra. |
-| `equal_width` | `bins` | Fixed-width intervals across the value range. |
-| `equal_frequency` | `bins` | Quantile bins of roughly equal population. |
-| `manual` | `edges` | User-supplied interior cut points. |
-| `nominal` | — | Categorical predictor, used as-is (no binning). |
-
-Continuous predictors are converted to **ordinal bin codes**, so only contiguous
-bins ever merge and every branch renders as a clean range (`age < 25`,
-`in [25, 40)`, `>= 40`). Missing values become their own `missing` branch.
-
-A spec may be written as a bare method string when it takes no options, e.g.
-`"region": "nominal"`.
-
-### High-cardinality IDs (member / institution codes)
-
-A categorical with hundreds of distinct values — a member id, institution code,
-merchant id — can't be used as plain `nominal` (CHAID would try to merge hundreds
-of categories: slow and unreadable). Use `target` to **group it by the event rate**
-into a few risk tiers:
+For your own chart, `seg.tree_frame()` returns every node as a DataFrame row, and `seg.tree_dict()` returns the tree as nested dicts, ready for `json.dumps`. Both include the position (`x`, `y`) of each node. Some of the columns:
 
 ```python
-predictors={"MEMBER_ID": "target", "PRODUCT_TYPE": "nominal", ...}
+seg.tree_frame()[["node_id", "parent_id", "split_variable", "branch_label", "population", "rate", "children"]].head(4)
 ```
 
-Segments then read like `MEMBER_ID in {003, 014, 019, 024, 045, 048, +11} → 40.7%`
-— a concrete high-risk member group. This also happens automatically when you simply
-**list** such a column (its cardinality exceeds `max_nominal_cardinality`); in
-**full-auto** mode (predictors omitted) high-cardinality columns are dropped instead,
-since the tool can't tell a meaningful id from a row identifier like `ACCOUNT_ID`.
+```
+   node_id  parent_id split_variable    branch_label  population      rate children
+0        0        NaN          score             NaN      8000.0  0.242875   [1, 6]
+1        1        0.0            age     score < 550      3680.0  0.320380   [2, 3]
+2        2        1.0            NaN   age < 24.9859       530.0  0.483019       []
+3        3        1.0           bank  age >= 24.9859      3150.0  0.293016   [4, 5]
+```
 
-> **Numeric-looking ids.** Whether a column is binned as a *number* or grouped as a
-> *category* is decided from its **dtype**. An id like `001..200` read from a CSV
-> becomes `int64`, so it would be binned into meaningless ranges (`MEMBER_ID < 100`).
-> Either cast it to text — `df["MEMBER_ID"] = df["MEMBER_ID"].astype(str)` (or read with
-> `pd.read_csv(..., dtype={"MEMBER_ID": str})`) — or force grouping with
-> `{"method": "target", "categorical": True}`.
+`segments`, `summary`, `predict` and `tree_frame` also take `as_dict=True`, which returns plain Python values with `None` where a number is undefined.
 
-## Targets
+### 4.4 Choose the predictors
 
-- **Binary** — pass `positive_class` (the event value, e.g. `1`). Node `rate` is
-  `P(target == positive_class)` and `lift` is `rate / overall_rate`.
-- **Continuous** — omit `positive_class`. Node `rate` is the **mean** of the target
-  and `lift` is `mean / overall_mean`.
+| `predictors=` | What happens |
+| :--- | :--- |
+| `{"age": {"method": "target"}, "region": "nominal"}` | You choose the method for each column. `"auto"` leaves one column to be inferred. |
+| `["age", "score", "region"]` | The method is inferred from each column's type. |
+| left out | Every column except the target and weight is used. Constant columns, and text columns with more than `max_nominal_cardinality` values, are skipped. |
 
-## API reference
+After `fit`, `seg.resolved_predictors` shows what was chosen.
 
-### `ChaidSegmenter(...)`
+| `method` | Options | What it does |
+| :--- | :--- | :--- |
+| `target` | `max_bins`, `categorical` | Picks cut points that separate the target best, using [optbinning](https://github.com/guillermo-navas-palencia/optbinning). Also groups columns with many categories by their rate. |
+| `equal_width` | `bins` | Intervals of the same width |
+| `equal_frequency` | `bins` | Intervals with about the same number of rows |
+| `manual` | `edges` | Your own cut points |
+| `nominal` | | Categories, used as they are |
+
+Only neighbouring bins can merge, so a numeric rule is always one range, such as `age < 25` or `age in [25, 40)`.
+
+**IDs with many values.** A member or branch code with hundreds of values is slow and unreadable as `nominal`. Use `"MEMBER_ID": "target"` to group the codes by rate. If the codes are stored as numbers, they would be binned as numbers, so convert them to text or use `{"method": "target", "categorical": True}`.
+
+### 4.5 Settings
 
 | Parameter | Default | Description |
-|-----------|---------|-------------|
-| `target` | — | Name of the KPI/target column. |
-| `predictors` | `None` | A `{column: spec}` dict, a list of column names (methods inferred from dtype), or `None` for full auto-select. See [Binning methods](#binning-methods) and [above](#you-dont-have-to-spell-out-every-predictor). |
-| `positive_class` | `None` | Event value for a binary target; `None` ⇒ continuous target. |
-| `default_numeric_method` | `"target"` | Binning method for auto-inferred numeric predictors (`target` / `equal_frequency` / `equal_width`). |
-| `default_bins` | `5` | Bin count for auto-inferred numeric predictors. |
-| `max_nominal_cardinality` | `20` | In full-auto mode, non-numeric columns with more distinct values are skipped. |
-| `max_depth` | `3` | Maximum tree depth. |
-| `min_child_node_size` | `30` | Minimum observations per child. Values in `(0, 1)` are treated as fractions of the dataset. |
-| `min_parent_node_size` | `None` | Minimum observations to split a node; defaults to `min_child_node_size`. Fractions supported. |
-| `alpha_merge` | `0.05` | Significance threshold for merging predictor categories. |
-| `split_threshold` | `0` | Surrogate-split threshold (passed through to the tree engine). |
-| `max_splits` | `None` | Maximum number of children per split. |
-| `weight` | `None` | Optional weight column; populations and rates use weighted sums. |
+| :--- | :--- | :--- |
+| `target` | | The column to explain |
+| `predictors` | `None` | See above |
+| `positive_class` | `None` | The event value of a binary target, such as `1`. Leave it out for a continuous target. |
+| `default_numeric_method` | `"target"` | Method for numeric columns that are inferred |
+| `default_bins` | `5` | Number of bins for those columns |
+| `max_nominal_cardinality` | `20` | A text column with more values is grouped by rate if you list it, and skipped if you don't |
+| `max_depth` | `3` | How many splits deep the tree can go |
+| `min_child_node_size` | `30` | Smallest group a split may create. A value between 0 and 1 is a share of the data. |
+| `min_parent_node_size` | `None` | Smallest group that may be split. Defaults to `min_child_node_size`. |
+| `alpha_merge` | `0.05` | Groups whose difference has a higher p-value than this are merged |
+| `split_threshold` | `0` | Surrogate split threshold, passed to the engine |
+| `max_splits` | `None` | Most groups one split may create |
+| `weight` | `None` | Column with row weights |
 
-### Methods
+### 4.6 How the tree is grown
 
-- `fit(df)` — fit the binners and grow the tree from a `pandas.DataFrame`.
-- `segments(sort_by_rate=True)` — list of `Segment` objects.
-- `summary()` — segments as a tidy `DataFrame`.
-- `segment_rates` — `{node_id: rate}` for the terminal nodes.
-- `predict(df, with_rate=False)` — terminal `node_id` per row (optionally with rate).
-- `plot(path=None, **kwargs)` — render the tree; returns `(fig, layout)` and
-  writes to `path` if given. Accepts `figsize`, `cmap`, `dpi`, font-size overrides.
-- `tree_frame()` — every tree node (not just terminals) as a tidy `DataFrame`,
-  for building a custom plot/graph of the tree.
-- `tree_dict()` — the tree as a nested `dict` (root → `children` → ...), for
-  hierarchical/JSON-based plotting libraries.
-- `ChaidSegmenter.from_csv(path, target, predictors, *, read_csv_kwargs=None, **kwargs)`
-  and `from_parquet(...)` — load a file, construct and `fit` in one call.
+At each node, CHAID merges the groups of each predictor that don't differ significantly, then splits on the predictor with the strongest link to the target. It uses a chi-squared test for a binary target and an F-test on the group means (one-way ANOVA) for a continuous one. With weights, the F-test is a weighted least squares test.
 
-### `Segment`
+`rate` is the event rate or the mean of the target, and `lift` is that value divided by the overall one.
 
-`node_id`, `description`, `rate`, `population`, `population_pct`, `lift`, and a
-structured `rules` list of `{variable, label, data}`.
+The engine can be used directly with `from CHAID import Tree`, for example to print `classification_rules()`.
 
-## How it works
-
-`ChaidSegmenter` fits a `Binner` per continuous predictor and feeds the resulting
-integer bin codes (as **ordinal** columns) plus the nominal predictors into a
-bundled CHAID tree engine, which splits on the predictor most strongly associated
-with the target (chi-squared for categorical targets, Bartlett's/Levene's test for
-continuous targets). Because the bins enter as contiguous ordinal codes, merged
-groups always describe a single, readable range. Terminal nodes are then translated
-back into rate/population/lift segments.
-
-### Low-level tree engine
-
-The underlying CHAID tree implementation is bundled and importable as `CHAID`
-(`from CHAID import Tree`) for advanced use — building a tree by hand, exporting
-`classification_rules()`, treelib conversion, etc. The segmentation API above is the
-recommended entry point for the KPI-segmentation workflow.
-
-## Testing
+### 4.7 Tests
 
 ```bash
-pip install -e '.[segmenter-target,parquet,test]'
-pytest tests/
+pip install -e ".[segmenter-target,parquet,test]"
+pytest
 ```
 
-## Credits & License
+## 5. Limitations
 
-This project is built on top of [**CHAID**](https://github.com/Rambatino/CHAID)
-by Mark Ramotowski, Richard Fitzgerald and contributors. The `CHAID/` package in
-this repository is that upstream implementation, **bundled unmodified** as the
-underlying tree engine. The `chaid_segmenter/` package — automatic binning, KPI
-segmentation and the matplotlib/seaborn visualisation — is an original addition.
+- **Segments describe, they don't explain.** A rule shows where the rate is high, not why. The rates come from the rows used for fitting, so check important segments on data you held out.
+- **Small segments are uncertain.** The output has no confidence intervals. Raise `min_child_node_size` if you need steadier rates.
+- **Rows without a target or weight are left out**, with a warning that says how many.
+- **Dates are treated as categories.** Convert them to a number, such as days since a start date, to bin them.
+- **Lift needs a positive average.** It is undefined when the overall mean is zero, and has no useful meaning when it is negative.
+- **Weights and group size.** For a continuous target, `min_child_node_size` counts rows. For a binary target, it counts weight.
+- **Many categories are slow.** Use `target` instead of `nominal` for columns with more than a few dozen values.
 
-Distributed under the **Apache License 2.0**. See [LICENSE.txt](LICENSE.txt) for
-the full license text and [NOTICE](NOTICE) for attribution.
+## 6. Licensing
+
+CHAID Segmenter is under the [Apache License 2.0](https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/LICENSE.txt).
+
+The `CHAID/` folder is a modified copy of [CHAID](https://github.com/Rambatino/CHAID) by Mark Ramotowski, Richard Fitzgerald and contributors, under the same licence. [NOTICE](https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/NOTICE) names the changed files. The `chaid_segmenter/` folder is original to this project.
