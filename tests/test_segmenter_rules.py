@@ -24,8 +24,16 @@ def test_describe_rules_combines_ordinal_and_nominal():
 
 
 def test_nominal_multi_category_and_missing():
+    """
+    Missing is rendered the way Binner.range_label() renders it, as a suffix
+    on the category fragment, rather than as a category value literally
+    spelled "missing" -- which a consumer re-parsing the label could not tell
+    apart from a real category of that name.
+    """
     assert render_nominal("region", ["PP", "SR"]) == "region in {PP, SR}"
-    assert render_nominal("region", ["PP", float("nan")]) == "region in {PP, missing}"
+    assert render_nominal("region", ["PP", float("nan")]) == "region = PP or missing"
+    assert render_nominal("region", ["PP", "SR", float("nan")]) == "region in {PP, SR} or missing"
+    assert render_nominal("region", [float("nan")]) == "region is missing"
 
 
 def test_nominal_truncates_long_lists():

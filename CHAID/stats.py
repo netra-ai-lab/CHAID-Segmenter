@@ -4,7 +4,6 @@ from .split import Split
 import numpy as np
 from scipy import stats
 from .invalid_split_reason import InvalidSplitReason
-from numpy import nan as NaN
 
 def chisquare(n_ij, weighted):
     """
@@ -45,6 +44,8 @@ class Stats(object):
         self.alpha_merge = alpha_merge
         self.min_child_node_size = min_child_node_size
         self.max_splits = max_splits
+        # kept on the constructor for API compatibility; the continuous path
+        # used it to pick between Bartlett and Levene, and no longer needs to
         self.dep_population = dep_population
         self.is_exhaustive = is_exhaustive
 
@@ -55,22 +56,61 @@ class Stats(object):
         else:
             return self.best_cat_heuristic_split(ind, dep)
 
+    @staticmethod
+    def group_sizes(freq):
+        """
+        The size of every group currently in ``freq``, keyed the same way.
+
+        A weighted run stores weight sums in the frequency cells rather than
+        row counts, so summing the cells gives the weighted size without
+        needing a separate branch.
+        """
+        return dict((key, sum(cell.values())) for key, cell in freq.items())
+
+    def pair_stat(self, freq, comb, weighted):
+        """
+        The (chi, p) of merging the two groups named in ``comb``.
+
+        A pair whose joint table has only one dependent column holds nothing
+        that distinguishes the two groups, so it is reported as a perfect
+        match (p = 1) and therefore always wins the merge comparisons below --
+        this is how [[20], [10, 11]] still collapses even though 10 and 11 are
+        exact.
+        """
+        col1_freq = freq[comb[0]]
+        col2_freq = freq[comb[1]]
+
+        keys = set(col1_freq.keys()).union(col2_freq.keys())
+        n_ij = np.array([
+            [col1_freq.get(k, 0) for k in keys],
+            [col2_freq.get(k, 0) for k in keys]
+        ])
+
+        if n_ij.shape[1] == 1:
+            return -np.inf, 1.0
+
+        chi, p_split, dof = chisquare(n_ij, weighted)
+        return chi, p_split
+
     def best_cat_heuristic_split(self, ind, dep):
         """ determine best categorical variable split using heuristic methods """
         split = Split(None, None, None, None, 0)
         min_child_node_size = self.min_child_node_size
+        weighted = dep.weights is not None
 
         all_dep = np.unique(dep.arr)
         if len(all_dep) == 1:
             split.invalid_reason = InvalidSplitReason.PURE_NODE
             return split
-        elif len(dep.arr) < min_child_node_size and dep.weights is None:
+        elif not weighted and len(dep.arr) < min_child_node_size:
             # if not weights and too small, skip
             split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
             return split
-        elif dep.weights is not None and len(dep.weights) < min_child_node_size:
-            # if weighted count is too small, skip
-            split.invalid_reason = InvalidSplitReason.PURE_NODE
+        elif weighted and dep.weights.sum() < min_child_node_size:
+            # if weighted count is too small, skip. min_child_node_size counts
+            # weight, not rows, everywhere else in here, so it must here too --
+            # len(dep.weights) would compare a row count against a weighted one.
+            split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
             return split
 
         for i, ind_var in enumerate(ind):
@@ -79,69 +119,64 @@ class Stats(object):
             unique = np.unique(ind_var.arr)
 
             freq = {}
-            if dep.weights is None:
+            if not weighted:
                 for col in unique:
                     counts = np.unique(np.compress(ind_var.arr == col, dep.arr), return_counts=True)
                     freq[col] = cl.defaultdict(int)
                     freq[col].update(np.transpose(counts))
             else:
                 for col in unique:
-                    counts = np.unique(np.compress(ind_var.arr == col, dep.arr), return_counts=True)
                     freq[col] = cl.defaultdict(int)
                     for dep_v in all_dep:
                         freq[col][dep_v] = dep.weights[(ind_var.arr == col) * (dep.arr == dep_v)].sum()
 
+            # Merge the current grouping down until it satisfies, in this
+            # order: every group at or above min_child_node_size, no two
+            # groups statistically indistinguishable (alpha_merge), and no
+            # more groups than max_splits. Each rule merges one pair and
+            # re-evaluates, so a merge made for one of them is re-checked
+            # against all three.
+            while True:
+                combinations = list(ind_var.possible_groupings())
+                if not combinations:
+                    # nothing left to merge, and no grouping was ever accepted
+                    if split.invalid_reason is None:
+                        split.invalid_reason = InvalidSplitReason.PURE_NODE
+                    break
 
-            if dep.weights is not None:
-                row_count = dep.weights.sum()
-            else:
-                row_count = len(dep.arr)
+                scored = [(comb,) + self.pair_stat(freq, comb, weighted) for comb in combinations]
+                # most similar pair first: highest p, chi breaking the tie
+                closest_pair = max(scored, key=lambda scr: (scr[2], scr[1]))
+                choice, split_chi, highest_p_join = closest_pair
 
-            if len(list(ind_var.possible_groupings())) == 0:
-                split.invalid_reason = InvalidSplitReason.PURE_NODE
-            while next(ind_var.possible_groupings(), None) is not None:
-                choice, highest_p_join, split_chi = None, None, None
-
-                for comb in ind_var.possible_groupings():
-                    col1_freq = freq[comb[0]]
-                    col2_freq = freq[comb[1]]
-
-                    keys = set(col1_freq.keys()).union(col2_freq.keys())
-                    n_ij = np.array([
-                        [col1_freq.get(k, 0) for k in keys],
-                        [col2_freq.get(k, 0) for k in keys]
-                    ])
-
-                    # check to see if min_child_node_size permits this direction
-                    # 31 can't merge with 10 if it only leaves 27 for the other node(s)
-                    # but if these are the only two, can't skip, because the level can be defined
-                    # as these two nodes
-                    other_splits = row_count - n_ij.sum()
-                    if other_splits < min_child_node_size and other_splits != 0:
-                        p_split, dof, chi = 1, NaN, NaN
-                        continue
-
-                    if n_ij.shape[1] == 1:
-                        p_split, dof, chi = 1, NaN, NaN
-                        # could be the only valid combination, as we skip
-                        # ones that result in other nodes that give min child node sizes
-                        # this solves [[20], [10, 11]] even though 10 & 11 are exact,
-                        # this must be the choice of this iteration
-                        choice = comb
+                # 1. size. Every group is checked, not just the pair the loop
+                # above happened to look at last -- that is what actually holds
+                # children to the requested minimum. An undersized group is
+                # absorbed by its own most similar neighbour rather than
+                # letting the generic merge below collapse unrelated groups
+                # until the sizes happen to work out.
+                sizes = self.group_sizes(freq)
+                undersized = sorted(
+                    (key for key, size in sizes.items() if size < min_child_node_size),
+                    key=lambda key: sizes[key]
+                )
+                if undersized:
+                    smallest = undersized[0]
+                    neighbours = [scr for scr in scored if smallest in scr[0]]
+                    if not neighbours:
+                        # an ordinal group can be left with no legal neighbour
+                        # to merge into, at which point the variable can't
+                        # produce a valid split at all
+                        split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
                         break
-                    else:
-                        chi, p_split, dof = chisquare(n_ij, dep.weights is not None)
-
-                    if choice is None or p_split > highest_p_join or (p_split == highest_p_join and chi > split_chi):
-                        choice, highest_p_join, split_chi = comb, p_split, chi
-
-                sufficient_split = not highest_p_join or highest_p_join < self.alpha_merge
-                if not sufficient_split:
+                    split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
+                    choice = max(neighbours, key=lambda scr: (scr[2], scr[1]))[0]
+                # 2. alpha_merge
+                elif not highest_p_join < self.alpha_merge:
                     split.invalid_reason = InvalidSplitReason.ALPHA_MERGE
+                # 3. max_splits
                 elif self.max_splits and len(ind_var.groups()) > self.max_splits:
                     split.invalid_reason = InvalidSplitReason.MAX_SPLITS
-                elif (n_ij.sum(axis=1) < min_child_node_size).any():
-                    split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
                 elif self.is_exhaustive and len(freq.values()) > 2:
                     split.invalid_reason = InvalidSplitReason.NODE_NOT_EXHAUSTIVE
                 else:
@@ -149,8 +184,7 @@ class Stats(object):
                         [f[dep_val] for dep_val in all_dep] for f in freq.values()
                     ])
 
-                    dof = (n_ij.shape[0] - 1) * (n_ij.shape[1] - 1)
-                    chi, p_split, dof = chisquare(n_ij, dep.weights is not None)
+                    chi, p_split, dof = chisquare(n_ij, weighted)
 
                     temp_split = Split(i, ind_var.groups(), chi, p_split, dof, split_name=ind_var.name)
                     better_split = not split.valid() or p_split < split.p or (p_split == split.p and chi > split.score)
@@ -170,14 +204,10 @@ class Stats(object):
 
                     break
 
-                # all combinations created don't suffice. i.e. what's left is below min_child_node_size
-                if choice is None:
-                    break
-                else:
-                    ind_var.group(choice[0], choice[1])
-                    for val, count in freq[choice[1]].items():
-                        freq[choice[0]][val] += count
-                    del freq[choice[1]]
+                ind_var.group(choice[0], choice[1])
+                for val, count in freq[choice[1]].items():
+                    freq[choice[0]][val] += count
+                del freq[choice[1]]
         if split.valid():
             split.sub_split_values(ind[split.column_id].metadata)
         return split
@@ -185,8 +215,14 @@ class Stats(object):
     def best_con_split(self, ind, dep):
         """ determine best continuous variable split """
         split = Split(None, None, None, None, 0)
-        is_normal = stats.normaltest(self.dep_population)[1] > 0.05
-        sig_test = stats.bartlett if is_normal else stats.levene
+        # A one-way ANOVA F-test, i.e. "do these groups have the same MEAN".
+        # Bartlett/Levene were used here previously, but both test equality of
+        # VARIANCE: two bins with identical means and different spreads were
+        # kept apart, and bins with plainly different means were merged
+        # whenever their spreads matched. SPSS CHAID splits a continuous
+        # dependent on the means, which is also the only thing the resulting
+        # segments are read for.
+        sig_test = stats.f_oneway
         response_set = dep.arr
         if dep.weights is not None:
             response_set = dep.arr * dep.weights
@@ -200,38 +236,51 @@ class Stats(object):
                 matched_elements = np.compress(ind_var.arr == col, response_set)
                 keyed_set[col] = matched_elements
 
-            if len(list(ind_var.possible_groupings())) == 0:
-                split.invalid_reason = InvalidSplitReason.PURE_NODE
-            while next(ind_var.possible_groupings(), None) is not None:
-                choice, highest_p_join, split_score = None, None, None
-                for comb in ind_var.possible_groupings():
-                    col1_keyed_set = keyed_set[comb[0]]
-                    col2_keyed_set = keyed_set[comb[1]]
-                    dof = len(np.concatenate((col1_keyed_set, col2_keyed_set))) - 2
-                    score, p_split = sig_test(col1_keyed_set, col2_keyed_set)
+            # Same three ordered rules as best_cat_heuristic_split -- size
+            # first, then alpha_merge, then max_splits -- so the two paths
+            # can't drift apart again.
+            while True:
+                combinations = list(ind_var.possible_groupings())
+                if not combinations:
+                    if split.invalid_reason is None:
+                        split.invalid_reason = InvalidSplitReason.PURE_NODE
+                    break
 
-                    if choice is None or p_split > highest_p_join or (p_split == highest_p_join and score > split_score):
-                        choice, highest_p_join, split_score = comb, p_split, score
+                scored = []
+                for comb in combinations:
+                    score, p_split = sig_test(keyed_set[comb[0]], keyed_set[comb[1]])
+                    scored.append((comb, score, p_split))
 
-                invalid_reason = None
-                sufficient_split = highest_p_join < self.alpha_merge
-                if not sufficient_split:
-                    invalid_reason = InvalidSplitReason.ALPHA_MERGE
-
-                sufficient_split = sufficient_split and (self.max_splits is None or len(ind_var.groups()) <= self.max_splits)
-                if not sufficient_split:
-                    invalid_reason = InvalidSplitReason.MAX_SPLITS
-
-                sufficient_split = sufficient_split and all(
-                    len(node_v) >= self.min_child_node_size for node_v in keyed_set.values()
+                choice, split_score, highest_p_join = max(
+                    scored, key=lambda scr: (scr[2], scr[1])
                 )
-                if not sufficient_split: 
+
+                undersized = sorted(
+                    (key for key, values in keyed_set.items()
+                     if len(values) < self.min_child_node_size),
+                    key=lambda key: len(keyed_set[key])
+                )
+                if undersized:
+                    smallest = undersized[0]
+                    neighbours = [scr for scr in scored if smallest in scr[0]]
+                    if not neighbours:
+                        split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
+                        break
                     split.invalid_reason = InvalidSplitReason.MIN_CHILD_NODE_SIZE
-                elif self.is_exhaustive and len(list(ind_var.possible_groupings())) != 1: 
+                    choice = max(neighbours, key=lambda scr: (scr[2], scr[1]))[0]
+                elif not highest_p_join < self.alpha_merge:
+                    split.invalid_reason = InvalidSplitReason.ALPHA_MERGE
+                elif self.max_splits is not None and len(ind_var.groups()) > self.max_splits:
+                    split.invalid_reason = InvalidSplitReason.MAX_SPLITS
+                elif self.is_exhaustive and len(combinations) != 1:
                     split.invalid_reason = InvalidSplitReason.NODE_NOT_EXHAUSTIVE
-                elif sufficient_split and len(keyed_set.values()) > 1:
-                    dof = len(np.concatenate(list(keyed_set.values()))) - 2
-                    score, p_split = sig_test(*keyed_set.values())
+                elif len(keyed_set) > 1:
+                    groups = list(keyed_set.values())
+                    # denominator degrees of freedom of the F-test across all
+                    # k groups, not the two-group N - 2 the pairwise variance
+                    # test used to report
+                    dof = len(np.concatenate(groups)) - len(groups)
+                    score, p_split = sig_test(*groups)
 
                     temp_split = Split(i, ind_var.groups(), score, p_split, dof, split_name=ind_var.name)
 
@@ -252,7 +301,8 @@ class Stats(object):
 
                     break
                 else:
-                    split.invalid_reason = invalid_reason
+                    split.invalid_reason = InvalidSplitReason.PURE_NODE
+                    break
 
                 ind_var.group(choice[0], choice[1])
 

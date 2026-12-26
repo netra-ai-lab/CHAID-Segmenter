@@ -9,7 +9,7 @@ mean, population, population share and lift -- e.g.
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -277,8 +277,12 @@ class ChaidSegmenter:
         if self.tree is None:
             raise RuntimeError("Call fit() before requesting segments.")
 
-    def segments(self, sort_by_rate=True):
-        """Return one :class:`Segment` per terminal node."""
+    def segments(self, sort_by_rate=True, as_dict=False):
+        """Return one :class:`Segment` per terminal node.
+
+        With ``as_dict=True``, returns a list of plain (JSON-serializable)
+        dicts instead of ``Segment`` objects.
+        """
         self._require_fit()
         out = []
         for node in self.tree:
@@ -296,12 +300,18 @@ class ChaidSegmenter:
             ))
         if sort_by_rate:
             out.sort(key=lambda s: (np.isnan(s.rate), -s.rate))
+        if as_dict:
+            return [asdict(s) for s in out]
         return out
 
-    def summary(self):
-        """Return a tidy ``pandas.DataFrame`` of the segments, best rate first."""
-        segs = self.segments(sort_by_rate=True)
-        return pd.DataFrame([
+    def summary(self, sort_by_rate=True, as_dict=False):
+        """Return a tidy summary of the segments, best rate first.
+
+        Returns a ``pandas.DataFrame`` by default, or a list of plain
+        (JSON-serializable) dicts -- one per segment -- with ``as_dict=True``.
+        """
+        segs = self.segments(sort_by_rate=sort_by_rate)
+        records = [
             {
                 "node_id": s.node_id,
                 "description": s.description,
@@ -311,7 +321,10 @@ class ChaidSegmenter:
                 "lift": s.lift,
             }
             for s in segs
-        ])
+        ]
+        if as_dict:
+            return records
+        return pd.DataFrame(records)
 
     @property
     def segment_rates(self):
@@ -344,12 +357,15 @@ class ChaidSegmenter:
             mask &= m
         return mask
 
-    def predict(self, df, with_rate=False):
+    def predict(self, df, with_rate=False, as_dict=False):
         """Assign each row of ``df`` to a terminal segment.
 
         Returns a ``Series`` of terminal ``node_id`` (``<NA>`` if a row matches
         no segment, e.g. an unseen category). With ``with_rate=True`` returns a
-        DataFrame adding the segment ``rate``.
+        DataFrame adding the segment ``rate``. With ``as_dict=True``, returns a
+        plain (JSON-serializable) dict keyed by the input ``df``'s index --
+        ``{index: node_id}``, or ``{index: {"node_id": ..., "rate": ...}}``
+        when combined with ``with_rate=True`` -- instead of a Series/DataFrame.
         """
         self._require_fit()
         work_df = self._transform_frame(df)
@@ -359,10 +375,14 @@ class ChaidSegmenter:
             node_ids[mask & node_ids.isna()] = node_id
         node_ids = node_ids.astype("Int64")
         if not with_rate:
+            if as_dict:
+                return node_ids.to_dict()
             return node_ids
         rate_map = self.segment_rates
         out = pd.DataFrame({"node_id": node_ids}, index=df.index)
         out["rate"] = node_ids.map(rate_map).astype(float)
+        if as_dict:
+            return out.to_dict(orient="index")
         return out
 
     # -- visualisation ----------------------------------------------------
@@ -373,17 +393,21 @@ class ChaidSegmenter:
 
         return TreePlotter(self).render(path=path, **kwargs)
 
-    def tree_frame(self):
+    def tree_frame(self, as_dict=False):
         """All tree nodes (not just terminals) as a tidy ``DataFrame``.
 
         One row per node with its split/branch info, population, rate, lift
         and layout position (``x``, ``y``) -- the same data ``plot()`` draws,
-        for building a custom plot or graph of the tree.
+        for building a custom plot or graph of the tree. With ``as_dict=True``,
+        returns a list of plain (JSON-serializable) dicts instead.
         """
         self._require_fit()
         from .export import build_node_records
 
-        return pd.DataFrame(build_node_records(self))
+        records = build_node_records(self)
+        if as_dict:
+            return records
+        return pd.DataFrame(records)
 
     def tree_dict(self):
         """The tree as a nested ``dict`` (root -> ``children`` -> ...).

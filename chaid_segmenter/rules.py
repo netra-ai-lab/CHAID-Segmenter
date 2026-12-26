@@ -20,18 +20,35 @@ def is_missing(value):
 
 
 def render_nominal(variable, data, max_cats=None):
-    """e.g. ``region = Phnom Penh`` or ``region in {Phnom Penh, Siem Reap}``."""
+    """e.g. ``region = Phnom Penh`` or ``region in {Phnom Penh, Siem Reap}``.
+
+    Missing values are described the same way Binner.range_label() does for
+    binned predictors: a branch that's purely missing renders as
+    "<variable> is missing", and a branch merging real categories with
+    missing appends " or missing" to the category fragment. Previously this
+    stuffed the literal string "missing" into the category list itself
+    (e.g. a pure-missing branch rendered as "<variable> = missing") --
+    indistinguishable, once rendered, from a real category actually named
+    "missing", and impossible for a consumer re-parsing the label (see
+    diagnostic_analytics backend's parse_bin_rule) to tell apart from SQL
+    NULL. That silently turned "is this value missing" into "does this
+    column literally equal the string 'missing'", which matches nothing.
+    """
     cats = [c for c in data if not is_missing(c)]
     has_missing = any(is_missing(c) for c in data)
     parts = [str(c) for c in cats]
-    if has_missing:
-        parts.append("missing")
+    if not parts:
+        return "{} is missing".format(variable)
     if max_cats is not None and len(parts) > max_cats:
         shown = parts[:max_cats]
         parts = shown + ["+{}".format(len(parts) - max_cats)]
     if len(parts) == 1:
-        return "{} = {}".format(variable, parts[0])
-    return "{} in {{{}}}".format(variable, ", ".join(parts))
+        fragment = "{} = {}".format(variable, parts[0])
+    else:
+        fragment = "{} in {{{}}}".format(variable, ", ".join(parts))
+    if has_missing:
+        fragment += " or missing"
+    return fragment
 
 
 def render_predicate(variable, data, binner, max_cats=None):
