@@ -1,5 +1,56 @@
 # Changelog
 
+Changes to CHAID Segmenter. The history of the bundled CHAID engine, from before it was copied
+here, is [further down](#upstream-chaid).
+
+## Unreleased
+
+### Changed results
+
+- Weighted continuous targets are split with a weighted F-test on the weighted means. Before, the
+  weight was multiplied into the target, so weights alone could create a split.
+- `rate` and `population` of a weighted continuous target are now the weighted mean and the sum of
+  the weights.
+- With weights and a binary target, a fractional `min_child_node_size` is a share of the total weight.
+- Rows without a target or weight are left out, with a warning.
+- `as_dict=True` and `tree_dict()` give `None` instead of `NaN`, so the output is valid JSON.
+- `lift` is undefined when the overall mean is zero.
+
+### Fixed
+
+- An empty bin or a few outliers could make the tree ignore a numeric predictor.
+- Categories stored as numbers could be mixed up with internal codes, and long category names could
+  be cut short.
+- Bin edges of very small numbers were all shown as 0.
+- Equal-frequency binning could make an empty first bin. Infinite values no longer break binning.
+- Integer and date categories keep their own labels, and `7` and `7.0` count as the same ID.
+- `pd.NA`, `NaT` and `None` are all treated as missing.
+- A `$` in a category no longer breaks the plot.
+- Missing columns, negative weights and text given to a numeric method raise an error that says so.
+- `Tree.model_predictions` raises its error instead of returning it.
+- `Tree.render` works on Windows without a path, and names the packages it needs.
+
+### Packaging
+
+- The extras `segmenter-target`, `parquet`, `graph`, `spss` and `test` now exist. In 2.0.0 and
+  earlier, pip ignored them.
+- Python 3.9 or newer is required.
+- The repository can be checked out on Windows.
+
+## 2.0.0 (2026-09-04)
+
+- Continuous targets are split with an F-test on the group means (ANOVA). Before, Bartlett's or
+  Levene's test compared the spread of the groups, not their means.
+- `min_child_node_size` holds for every group of a split.
+
+## 1.0.1 (2026-08-27)
+
+- `segments`, `summary`, `predict` and `tree_frame` accept `as_dict=True`.
+- A branch with missing values reads `is missing` or `or missing`, so it can't be confused with a
+  category called "missing".
+
+# Upstream CHAID
+
 ## [Unreleased](https://github.com/Rambatino/CHAID/tree/HEAD)
 
 [Full Changelog](https://github.com/Rambatino/CHAID/compare/v5.4.0...HEAD)

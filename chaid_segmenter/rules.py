@@ -8,7 +8,7 @@ original categories.
 """
 from __future__ import annotations
 
-import numpy as np
+import pandas as pd
 
 from .binning import MISSING_LABEL, Binner
 
@@ -16,22 +16,33 @@ from .binning import MISSING_LABEL, Binner
 def is_missing(value):
     if isinstance(value, str):
         return value == MISSING_LABEL
-    return isinstance(value, float) and np.isnan(value)
+    return bool(pd.isna(value))
 
 
 def render_nominal(variable, data, max_cats=None):
-    """e.g. ``region = Phnom Penh`` or ``region in {Phnom Penh, Siem Reap}``."""
+    """e.g. ``region = Phnom Penh`` or ``region in {Phnom Penh, Siem Reap}``.
+
+    Missing values are described the same way Binner.range_label() does for
+    binned predictors: a branch that's purely missing renders as
+    "<variable> is missing", and a branch merging real categories with
+    missing appends " or missing" to the category fragment. That keeps a
+    missing value distinct from a real category that is named "missing".
+    """
     cats = [c for c in data if not is_missing(c)]
     has_missing = any(is_missing(c) for c in data)
     parts = [str(c) for c in cats]
-    if has_missing:
-        parts.append("missing")
+    if not parts:
+        return "{} is missing".format(variable)
     if max_cats is not None and len(parts) > max_cats:
         shown = parts[:max_cats]
         parts = shown + ["+{}".format(len(parts) - max_cats)]
     if len(parts) == 1:
-        return "{} = {}".format(variable, parts[0])
-    return "{} in {{{}}}".format(variable, ", ".join(parts))
+        fragment = "{} = {}".format(variable, parts[0])
+    else:
+        fragment = "{} in {{{}}}".format(variable, ", ".join(parts))
+    if has_missing:
+        fragment += " or missing"
+    return fragment
 
 
 def render_predicate(variable, data, binner, max_cats=None):

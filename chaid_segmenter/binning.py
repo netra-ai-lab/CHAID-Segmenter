@@ -13,23 +13,51 @@ single range.
 """
 from __future__ import annotations
 
+import math
 import warnings
 from abc import ABC, abstractmethod
 
 import numpy as np
+import pandas as pd
 
 #: Token used for the missing/NaN branch (matches CHAID's default missing id).
 MISSING_LABEL = "<missing>"
 
 
 def _fmt_num(value):
-    """Format a numeric edge compactly (drop trailing ``.0``)."""
+    """Format a numeric edge compactly.
+
+    Keeps four decimals, or four significant digits for values too small for
+    that, so ``0.0000012`` is not shown as ``0``.
+    """
     value = float(value)
-    if value == int(value):
-        return str(int(value))
-    rounded = round(value, 4)
-    text = ("%g" % rounded)
-    return text
+    if not math.isfinite(value):
+        return str(value)
+    if value == 0:
+        return "0"
+    exponent = math.floor(math.log10(abs(value)))
+    if exponent < -12 or exponent > 15:
+        return "{:.4g}".format(value)
+    text = "{:.{}f}".format(value, max(4, 3 - exponent))
+    return text.rstrip("0").rstrip(".")
+
+
+def _to_float(values, name=None):
+    """Convert a numeric column to floats, with every missing marker as NaN."""
+    arr = np.asarray(values)
+    if arr.dtype.kind in "mM":
+        raise ValueError(
+            "Column {!r} holds dates or durations, which cannot be binned as "
+            "numbers. Convert it first (e.g. to a number of days).".format(name))
+    try:
+        if arr.dtype == object:
+            arr = arr.copy()
+            arr[pd.isna(arr)] = np.nan
+        return arr.astype(float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "Column {!r} is not numeric, so it cannot be binned into ranges. "
+            "Use the 'nominal' method for categories.".format(name)) from exc
 
 
 class Binner(ABC):
@@ -61,9 +89,9 @@ class Binner(ABC):
         return len(self.edges) + 1
 
     def fit(self, x, y=None):
-        x = np.asarray(x, dtype=float)
+        x = _to_float(x, self.name)
         edges = np.asarray(self._compute_edges(x, y), dtype=float)
-        edges = np.unique(edges[~np.isnan(edges)])
+        edges = np.unique(edges[np.isfinite(edges)])
         self.edges = edges
         if len(edges) == 0:
             warnings.warn(
@@ -76,7 +104,7 @@ class Binner(ABC):
 
     def transform(self, x):
         """Map values to float bin codes, preserving ``NaN`` for missing."""
-        x = np.asarray(x, dtype=float)
+        x = _to_float(x, self.name)
         codes = np.digitize(x, self.edges).astype(float)
         codes[np.isnan(x)] = np.nan
         return codes
@@ -148,7 +176,7 @@ class EqualWidthBinner(Binner):
         self.bins = bins
 
     def _compute_edges(self, x, y=None):
-        finite = x[~np.isnan(x)]
+        finite = x[np.isfinite(x)]
         if finite.size == 0:
             return []
         lo, hi = float(np.min(finite)), float(np.max(finite))
@@ -167,12 +195,14 @@ class EqualFrequencyBinner(Binner):
         self.bins = bins
 
     def _compute_edges(self, x, y=None):
-        finite = x[~np.isnan(x)]
+        finite = x[np.isfinite(x)]
         if finite.size == 0:
             return []
         quantiles = np.linspace(0, 1, self.bins + 1)[1:-1]
-        edges = np.nanquantile(finite, quantiles)
+        edges = np.quantile(finite, quantiles)
         deduped = np.unique(edges)
+        # nothing lies below an edge at the minimum: it would add an empty bin
+        deduped = deduped[deduped > finite.min()]
         if len(deduped) < len(edges):
             warnings.warn(
                 "Tied values in column {!r} collapsed equal-frequency edges "
@@ -226,13 +256,15 @@ class TargetBinner(Binner):
         except ImportError as exc:  # pragma: no cover - exercised via message
             raise ImportError(
                 "Target-based binning needs optbinning. Install it with "
-                "`pip install 'CHAID[segmenter-target]'` or `pip install optbinning`."
+                "`pip install 'chaid-segmenter[segmenter-target]'` or `pip install optbinning`."
             ) from exc
 
         y = np.asarray(y)
-        mask = ~np.isnan(x)
+        mask = np.isfinite(x)
         x_fit = x[mask]
         y_fit = y[mask]
+        if x_fit.size == 0:
+            return []
 
         if self.mode == "continuous":
             y_fit = np.asarray(y_fit, dtype=float)
@@ -242,6 +274,8 @@ class TargetBinner(Binner):
             )
         else:
             y_fit = (y_fit == self.positive_class).astype(int)
+            if y_fit.min() == y_fit.max():
+                return []  # one outcome only: nothing to separate
             ob = OptimalBinning(
                 name=str(self.name or "x"), dtype="numerical",
                 max_n_bins=self.max_bins, monotonic_trend=self.monotonic_trend,
@@ -260,6 +294,10 @@ class CategoricalTargetBinner(Binner):
     monotonic in the target, so they are fed to CHAID as an ordinal column and only
     contiguous (adjacent-risk) tiers merge.
     """
+
+    #: Code for a category that was not in the training data. It belongs to no
+    #: group, and it is not the same thing as a missing value.
+    UNSEEN = -1
 
     def __init__(self, max_bins=8, mode="binary", positive_class=1, name=None):
         super().__init__(name=name)
@@ -280,8 +318,20 @@ class CategoricalTargetBinner(Binner):
         return max(self._n_groups, 1)
 
     @staticmethod
-    def _is_na(v):
-        return v is None or (isinstance(v, float) and isnan(v))
+    def _keys(x):
+        """Return ``(keys, present)``: the category names and a non-missing mask.
+
+        Integer ids become floats as soon as the column has a gap, so ``7.0``
+        and ``7`` share the key ``"7"``.
+        """
+        values = pd.Series(x).astype(object)
+        present = values.notna().to_numpy()
+        keys = np.array([
+            str(int(v)) if isinstance(v, (float, np.floating)) and float(v).is_integer()
+            else str(v)
+            for v in values
+        ], dtype=object)
+        return keys, present
 
     def fit(self, x, y=None):
         if y is None:
@@ -291,13 +341,12 @@ class CategoricalTargetBinner(Binner):
         except ImportError as exc:  # pragma: no cover - exercised via message
             raise ImportError(
                 "Target-based binning needs optbinning. Install it with "
-                "`pip install 'CHAID[segmenter-target]'` or `pip install optbinning`."
+                "`pip install 'chaid-segmenter[segmenter-target]'` or `pip install optbinning`."
             ) from exc
 
-        x_arr = np.asarray(x, dtype=object)
+        keys, keep = self._keys(x)
         y_arr = np.asarray(y)
-        keep = np.array([not self._is_na(v) for v in x_arr])
-        x_fit = x_arr[keep].astype(str)
+        x_fit = keys[keep].astype(str)
         y_fit = y_arr[keep]
         if x_fit.size and len(np.unique(x_fit)) > 1000:
             warnings.warn(
@@ -334,14 +383,11 @@ class CategoricalTargetBinner(Binner):
         return self
 
     def transform(self, x):
-        x_arr = np.asarray(x, dtype=object)
-        out = np.full(len(x_arr), np.nan, dtype=float)
-        for i, v in enumerate(x_arr):
-            if self._is_na(v):
-                continue
-            code = self.cat_to_code.get(str(v))
-            if code is not None:
-                out[i] = float(code)
+        """Map categories to float group codes: ``NaN`` for missing values and
+        :attr:`UNSEEN` for categories that were not in the training data."""
+        keys, present = self._keys(x)
+        out = np.array([self.cat_to_code.get(k, self.UNSEEN) for k in keys], dtype=float)
+        out[~present] = np.nan
         return out
 
     def range_label(self, codes, max_cats=None):

@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chaid-segmenter"
-version = "1.0.0"
+version = "2.0.0"
 description = "Population segmentation using CHAID decision trees with automatic predictor binning"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 authors = [{ name = "NDarayut", email = "darayutnhem009@gmail.com" }]
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 keywords = ["CHAID", "segmentation", "decision tree", "binning", "statistics"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -17,11 +17,11 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
@@ -33,8 +33,25 @@ dependencies = [
     "treelib",
 ]
 
+[project.optional-dependencies]
+# Supervised binning, method="target" (also the default for inferred numeric columns)
+segmenter-target = ["optbinning"]
+# ChaidSegmenter.from_parquet
+parquet = ["pyarrow"]
+# CHAID.Tree.render; also needs the Graphviz `dot` program.
+# plotly 7 only exports images through kaleido 1, which needs Chrome installed.
+graph = ["graphviz", "plotly<7", "colorlover", "kaleido<1"]
+# CHAID command line on .sav files
+spss = ["savReaderWriter"]
+test = ["pytest", "pytest-cov"]
+
 [project.urls]
-Homepage = "https://github.com/NDarayut/CHAID-Segmenter"
+Homepage = "https://github.com/netra-ai-lab/CHAID-Segmenter"
+Issues = "https://github.com/netra-ai-lab/CHAID-Segmenter/issues"
+Changelog = "https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["chaid_segmenter*", "CHAID*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

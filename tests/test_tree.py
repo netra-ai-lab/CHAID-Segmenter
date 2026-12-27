@@ -114,6 +114,13 @@ def test_spliting_identical_values():
 def test_best_split_with_combination():
     """
     Test passing in a perfect split data, with a single catagory merges needed
+
+    Categories 2 and 3 are indistinguishable here -- five rows each, both
+    wholly dependent value 2 -- so they belong in one group. This used to come
+    back as [[1], [2], [3]]: pairing 2 with 3 produces a single-column table,
+    and the old loop recorded that pair as the merge to make but then accepted
+    the unmerged grouping anyway, because the p-value it tested against had
+    been left behind by an unrelated pair.
     """
     arr = np.array(([1] * 5) + ([2] * 10))
     orig_arr = arr.copy()
@@ -128,8 +135,8 @@ def test_best_split_with_combination():
     assert list_ordered_equal(ndarr, orig_ndarr), 'Calling chaid should have no side affects for original numpy arrays'
     assert list_ordered_equal(arr, orig_arr), 'Calling chaid should have no side affects for original numpy arrays'
     assert split.column_id == 0, 'Identifies correct column to split on'
-    assert list_unordered_equal(split.split_map, [[1], [2], [3]]), 'Correctly identifies categories'
-    assert list_unordered_equal(split.split_groups, [[1], [2], [3]]), 'Correctly generates split_groups property'
+    assert list_unordered_equal(split.split_map, [[1], [2, 3]]), 'Correctly identifies categories'
+    assert list_unordered_equal(split.split_groups, [[1], [2, 3]]), 'Correctly generates split_groups property'
     assert list_unordered_equal(split.surrogates, []), 'No surrogates should be generated'
     assert split.p < 0.015
 
@@ -681,7 +688,7 @@ class TestContinuousDependentVariable(TestCase):
         Check that a tree can be built with a continuous dependent variable
         """
         tree = CHAID.Tree.from_numpy(self.ndarr, self.random_arr, alpha_merge=0.999, max_depth=5, min_child_node_size=11, dep_variable_type='continuous')
-        assert round(tree.tree_store[0].p, 4) == 0.4119
+        assert round(tree.tree_store[0].p, 4) == 0.737
         assert len(tree.tree_store) == 9
 
     def test_continuous_dependent_variable_with_max_splits(self):
@@ -689,7 +696,7 @@ class TestContinuousDependentVariable(TestCase):
         Check that a tree can be built with a continuous dependent variable, with max_splits set.
         """
         tree = CHAID.Tree.from_numpy(self.ndarr, self.random_arr, alpha_merge=0.999, max_depth=5, min_child_node_size=11, max_splits=2, dep_variable_type='continuous')
-        assert round(tree.tree_store[0].p, 4) == 0.3056
+        assert round(tree.tree_store[0].p, 4) == 0.3164
         assert len(tree.tree_store) == 11
 
     def test_continuous_dependent_variable_exhaustive_with_weighting(self):
@@ -697,17 +704,23 @@ class TestContinuousDependentVariable(TestCase):
         Check that a tree can be built with a continuous dependent variable
         """
         tree = CHAID.Tree.from_numpy(self.ndarr, self.random_arr, alpha_merge=0.999, max_depth=5, min_child_node_size=11, dep_variable_type='continuous', weights=self.wt, is_exhaustive=True)
-        assert round(tree.tree_store[0].p, 4) == 0.1594
-        assert len(tree.tree_store) == 9
-        assert len(tree.tree_store[len(tree.tree_store) - 1].choices) == 2
+        assert round(tree.tree_store[0].p, 4) == 0.3089
+        assert len(tree.tree_store) == 11
+        # exhaustive mode is what makes every split binary -- which categories
+        # end up on each side is data-dependent, the two-way shape is not
+        assert all(len(node.split.splits) == 2 for node in tree if node.split.valid())
 
-    def test_bartlett_significance(self):
+    def test_f_test_significance(self):
         """
-        Check that a tree can be built with a continuous dependent variable using the bartlett significance because the distribution is normal
+        Check that a tree can be built with a continuous dependent variable
+
+        Named for Bartlett's test until the merge criterion became a one-way
+        ANOVA F-test on the group means; Bartlett and Levene compare variances,
+        which is not what a continuous CHAID segment is read for.
         """
         tree = CHAID.Tree.from_numpy(self.ndarr, self.normal_arr, alpha_merge=0.999, max_depth=5, min_child_node_size=11, dep_variable_type='continuous', weights=self.wt)
-        assert round(tree.tree_store[0].p, 4) == 0.3681
-        assert len(tree.tree_store) == 5
+        assert round(tree.tree_store[0].p, 4) == 0.082
+        assert len(tree.tree_store) == 7
 
 
 class TestStringCategoricalDependentVariableForModelPrediction(TestCase):
@@ -746,3 +759,156 @@ class TestStringCategoricalDependentVariableForModelPrediction(TestCase):
             alpha_merge=0.05
         )
         assert self.tree.risk() == other_tree.risk()
+
+
+def _categorical_frame(seed, rows=4000):
+    """
+    A nominal predictor with a lopsided category mix plus one ordinal
+    predictor -- the shape that exposed undersized children.
+    """
+    rng = np.random.default_rng(seed)
+    n_cats = int(rng.integers(5, 12))
+    weights = rng.dirichlet(np.ones(n_cats) * 0.7)
+    categories = np.arange(n_cats)
+    cat = rng.choice(categories, size=rows, p=weights)
+    rates = dict(zip(categories, rng.uniform(0.05, 0.8, n_cats)))
+    dep = (rng.random(rows) < np.array([rates[c] for c in cat])).astype(int)
+    ordinal = rng.integers(0, 8, rows)
+    return np.transpose(np.vstack([cat, ordinal])), dep
+
+
+class TestMinChildNodeSizeIsEnforced(TestCase):
+    """
+    min_child_node_size has to hold for *every* child of a split.
+
+    It used to be checked against whichever candidate pair the merge loop
+    happened to score last rather than against the grouping actually being
+    accepted, so any group outside that pair went unchecked. For an ordinal
+    predictor the last pair is always the top two bins, which is why the
+    small low-end bins were the ones that survived.
+    """
+    def test_every_child_meets_the_absolute_threshold(self):
+        ndarr, arr = _categorical_frame(0)
+        tree = CHAID.Tree.from_numpy(ndarr, arr, max_depth=4, max_splits=10,
+                                     min_child_node_size=400, min_parent_node_size=400)
+
+        undersized = [node.node_id for node in tree
+                      if node.parent is not None and len(node.indices) < 400]
+        assert undersized == [], \
+            'nodes {} are below min_child_node_size'.format(undersized)
+
+    def test_every_child_meets_a_fractional_threshold(self):
+        """ A fraction is resolved against the full data size (see Tree.__init__) """
+        ndarr, arr = _categorical_frame(3)
+        tree = CHAID.Tree.from_numpy(ndarr, arr, max_depth=4, max_splits=10,
+                                     min_child_node_size=0.1, min_parent_node_size=0.1)
+
+        assert tree._stats.min_child_node_size == 400
+        assert all(len(node.indices) >= 400 for node in tree if node.parent is not None)
+
+    def test_holds_across_many_shapes(self):
+        """ Same invariant over a spread of category mixes and rate profiles """
+        for seed in range(30):
+            ndarr, arr = _categorical_frame(seed)
+            tree = CHAID.Tree.from_numpy(ndarr, arr, max_depth=4, max_splits=10,
+                                         min_child_node_size=0.1, min_parent_node_size=0.1)
+            threshold = tree._stats.min_child_node_size
+            undersized = [len(node.indices) for node in tree
+                          if node.parent is not None and len(node.indices) < threshold]
+            assert undersized == [], \
+                'seed {} produced children of {} against a minimum of {}'.format(
+                    seed, undersized, threshold)
+
+
+class TestIndistinguishableCategoriesMerge(TestCase):
+    """
+    Two categories with the same size and the same dependent distribution
+    carry no information that separates them, so they belong in one group.
+    """
+    def _frame(self, spec):
+        cat, dep = [], []
+        for category, (size, events) in spec.items():
+            cat += [category] * size
+            dep += [1] * events + [0] * (size - events)
+        return np.transpose(np.vstack([np.array(cat)])), np.array(dep)
+
+    def test_identical_categories_land_in_the_same_group(self):
+        ndarr, arr = self._frame({
+            1: (500, 100),   # 20%
+            2: (500, 100),   # 20%, byte-identical to category 1
+            3: (1200, 660),  # 55%
+            4: (1300, 65),   # 5%
+        })
+        tree = CHAID.Tree.from_numpy(ndarr, arr, max_depth=1, max_splits=10,
+                                     min_child_node_size=0.1, min_parent_node_size=0.1)
+        groups = tree.tree_store[0].split.split_map
+
+        assert any(1 in group and 2 in group for group in groups), \
+            'identical categories 1 and 2 were separated: {}'.format(groups)
+
+    def test_an_undersized_category_joins_its_nearest_neighbour(self):
+        """
+        Category 3 is below the threshold and has to be absorbed. It goes to
+        category 2, which it is nearly identical to, rather than to category
+        1. The old code had no rule for this: it merged whichever pair was
+        closest overall and re-checked the sizes afterwards, so an undersized
+        category could sit out several merges of unrelated groups -- or, since
+        the size check read the wrong table, be left in place entirely.
+        """
+        ndarr, arr = self._frame({
+            1: (400, 40),   # 10%
+            2: (400, 200),  # 50%
+            3: (100, 52),   # 52%, and too small to stand on its own
+        })
+        tree = CHAID.Tree.from_numpy(ndarr, arr, max_depth=1, max_splits=10,
+                                     min_child_node_size=200, min_parent_node_size=200)
+        groups = tree.tree_store[0].split.split_map
+
+        assert list_unordered_equal(groups, [[1], [2, 3]]), \
+            'category 3 should have joined category 2: {}'.format(groups)
+        assert all(len(node.indices) >= 200
+                   for node in tree if node.parent is not None)
+
+
+class TestContinuousMergesOnTheMean(TestCase):
+    """
+    A continuous dependent is segmented by its mean. Bartlett/Levene, used
+    here previously, compare variances instead -- which kept bins with the
+    same mean apart and merged bins with plainly different means.
+    """
+    def setUp(self):
+        rng = np.random.default_rng(11)
+        self.rng = rng
+        self.size = 1000
+        bins = np.concatenate([np.full(self.size, 1), np.full(self.size, 2),
+                               np.full(self.size, 3)])
+        self.ndarr = np.transpose(np.vstack([bins]))
+
+    def _tree(self, dep):
+        return CHAID.Tree.from_numpy(self.ndarr, dep, max_depth=1,
+                                     min_child_node_size=0.1, min_parent_node_size=0.1,
+                                     dep_variable_type='continuous')
+
+    def test_bins_sharing_a_mean_are_merged(self):
+        """ bins 1 and 2 are both centred on 50, with very different spreads """
+        dep = np.concatenate([
+            self.rng.normal(50, 5, self.size),
+            self.rng.normal(50, 20, self.size),
+            self.rng.normal(80, 5, self.size),
+        ])
+        groups = self._tree(dep).tree_store[0].split.split_map
+
+        assert any(1 in group and 2 in group for group in groups), \
+            'bins 1 and 2 share a mean but were separated: {}'.format(groups)
+
+    def test_bins_with_distinct_means_stay_separate(self):
+        """ ... and a shared spread is no reason to merge 50, 65 and 80 """
+        dep = np.concatenate([
+            self.rng.normal(50, 5, self.size),
+            self.rng.normal(65, 5, self.size),
+            self.rng.normal(80, 5, self.size),
+        ])
+        groups = self._tree(dep).tree_store[0].split.split_map
+
+        assert len(groups) == 3, \
+            'bins with distinct means were merged: {}'.format(groups)

@@ -75,7 +75,7 @@ def build_node_tree(segmenter):
     ``parent_id``/``children``-as-ids list -- this shape is meant for
     hierarchical/JSON-based plotting libraries (D3, Plotly treemap, etc.).
     """
-    by_id = {r["node_id"]: r for r in build_node_records(segmenter)}
+    by_id = {r["node_id"]: metrics.none_if_nan(r) for r in build_node_records(segmenter)}
     root_id = next(nid for nid, r in by_id.items() if r["parent_id"] is None)
 
     def _nest(nid):

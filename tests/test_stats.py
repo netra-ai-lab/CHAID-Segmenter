@@ -77,74 +77,80 @@ class TestContinuousStats(TestCase):
         self.stats_random_data_max_splits = CHAID.Stats(0.5, 10, 2, .95, self.random_arr)
         self.stats_normal_data_max_splits = CHAID.Stats(0.5, 10, 2, .95, self.normal_arr)
 
+    # `score` and `p` below are the one-way ANOVA F statistic and its p-value.
+    # They used to be Bartlett's / Levene's statistic -- an equality-of-variance
+    # test, which merged bins by how alike their spreads were rather than their
+    # means. `dof` is now the F-test's denominator, N - k, so it drops below 118
+    # wherever the winning split keeps more than two groups.
+
     def test_p_and_chi_values_for_random_data(self):
         """
-        Check chi and p value against hand calculated values
+        Check F and p value against hand calculated values
         """
         split = self.stats_random_data.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.random_arr)
         )
-        assert round(split.score, 4) == 1.0588
-        assert round(split.p, 4) == 0.3056
+        assert round(split.score, 4) == 1.0125
+        assert round(split.p, 4) == 0.3164
         assert split.dof == 118.
 
     def test_p_and_chi_values_for_normal_data(self):
         """
-        Check chi and p value against hand calculated values
+        Check F and p value against hand calculated values
         """
         split = self.stats_normal_data.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.normal_arr)
         )
-        assert round(split.score, 4) == 2.7346
-        assert round(split.p, 4) == 0.0982
+        assert round(split.score, 4) == 6.5093
+        assert round(split.p, 4) == 0.012
         assert split.dof == 118.
 
     def test_p_and_chi_values_for_random_data_weighted(self):
         """
-        Check chi and p value against hand calculated values
+        Check F and p value against hand calculated values
         """
         split = self.stats_random_data.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.random_arr, weights=self.wt)
         )
-        assert round(split.score, 4) == 2.0056
-        assert round(split.p, 4) == 0.1594
+        assert round(split.score, 4) == 1.0443
+        assert round(split.p, 4) == 0.3089
         assert split.dof == 118.
 
     def test_p_and_chi_values_for_normal_data_weighted(self):
         """
-        Check chi and p value against hand calculated values
+        Check F and p value against a weighted least squares fit
         """
         split = self.stats_normal_data.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.normal_arr, weights=self.wt)
         )
-        assert round(split.score, 4) == 2.238
-        assert round(split.p, 4) == 0.1347
+        assert round(split.score, 4) == 6.5754
+        assert round(split.p, 4) == 0.0116
         assert split.dof == 118.
 
     def test_p_and_chi_values_for_random_data_max_splits(self):
         """
-        Check chi and p value against hand calculated values
+        Check F and p value against hand calculated values
         """
         split = self.stats_random_data_max_splits.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.random_arr)
         )
-        assert round(split.score, 4) == 1.0588
-        assert round(split.p, 4) == 0.3056
+        assert round(split.score, 4) == 1.0125
+        assert round(split.p, 4) == 0.3164
         assert split.dof == 118.
 
     def test_p_and_chi_values_for_normal_data_max_splits(self):
         """
-        Check chi and p value against hand calculated values
+        Check F and p value against hand calculated values
         """
         split = self.stats_normal_data_max_splits.best_con_split(
             self.ndarr,
             CHAID.ContinuousColumn(self.normal_arr)
         )
-        assert round(split.score, 4) == 2.8841
-        assert round(split.p, 4) == 0.0895
+        assert round(split.score, 4) == 6.5093
+        assert round(split.p, 4) == 0.012
         assert split.dof == 118.

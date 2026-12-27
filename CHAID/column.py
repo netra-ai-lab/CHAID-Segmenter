@@ -1,4 +1,6 @@
+# Modified from Rambatino/CHAID by the CHAID-Segmenter project. See NOTICE.
 import numpy as np
+import pandas as pd
 from math import isnan
 from itertools import combinations
 from .mapping_dict import MappingDict
@@ -128,8 +130,9 @@ class NominalColumn(Column):
         Internal method to substitute integers into the vector, and construct
         metadata to convert back to the original vector.
 
-        np.nan is always given -1, all other objects are given integers in
-        order of apperence.
+        Missing values (None, NaN, NaT, pd.NA) are always given -1. All other
+        objects are given integers in sorted order, or in order of appearance
+        when they cannot be sorted.
 
         Parameters
         ----------
@@ -137,22 +140,23 @@ class NominalColumn(Column):
             the vector in which to substitute values in
         """
 
+        vect = np.asarray(vect)
+        present = ~pd.isna(vect)
+        values = vect[present]
         try:
-            unique = np.unique(vect)
-        except:
-            unique = set(vect)
+            unique, ids = np.unique(values, return_inverse=True)
+        except TypeError:
+            # mixed types have no order
+            ids, unique = pd.factorize(values)
 
-        unique = [
-            x for x in unique if not isinstance(x, float) or not isnan(x)
-        ]
-
-        arr = np.copy(vect)
-        for new_id, value in enumerate(unique):
-            np.place(arr, arr==value, new_id)
-            # Convert value to Python native type for numpy 2.0 compatibility
-            self.metadata[new_id] = convert_to_python_type(value)
-        arr = arr.astype(np.float64)
-        np.place(arr, np.isnan(arr), -1)
+        # The ids go into their own array. Writing them over the values made an
+        # id look like a later value, so [-1, 0, 1] collapsed into one category.
+        arr = np.full(vect.shape, -1, dtype=np.float64)
+        arr[present] = ids
+        # Convert values to Python native types for numpy 2.0 compatibility
+        self.metadata.update(
+            (new_id, convert_to_python_type(value)) for new_id, value in enumerate(unique)
+        )
         self.arr = arr
 
         if -1 in arr:
@@ -194,17 +198,23 @@ class NominalColumn(Column):
 class OrdinalColumn(Column):
     """
     A column containing integer values that have an order
+
+    Only neighbouring values are merged. By default 2 and 5 are not neighbours
+    when 3 and 4 never occur; ``bridge_gaps=True`` lets them merge, which is
+    what binned data needs because a bin can be empty.
     """
     def __init__(self, arr=None, metadata=None, missing_id='<missing>',
-                 groupings=None, substitute=True, weights=None, name=None):
+                 groupings=None, substitute=True, weights=None, name=None,
+                 bridge_gaps=False):
         super(self.__class__, self).__init__(arr, metadata, missing_id=missing_id, weights=weights, name=name)
         self._nan = np.iinfo(np.int64).min
+        self._bridge_gaps = bridge_gaps
 
         if substitute and metadata is None:
             self.arr, self.orig_type = self.substitute_values(self.arr)
         elif substitute and metadata and not np.issubdtype(self.arr.dtype, np.integer):
             # custom metadata has been passed in from external source, and must be converted to int
-            self.arr = self.arr.astype(int)
+            self.arr = self._to_int(self.arr)
             self.metadata = { int(k):v for k, v in metadata.items() }
             self.metadata[self._nan] = missing_id
 
@@ -217,18 +227,29 @@ class OrdinalColumn(Column):
                 self._groupings[x] = list(groupings[x])
         self._possible_groups = None
 
+    def _to_int(self, vect):
+        """ Cast to int64, mapping NaN to the missing sentinel on every platform """
+        vect = np.asarray(vect)
+        if np.issubdtype(vect.dtype, np.integer):
+            return vect.astype(np.int64)
+        vect = vect.astype(float)
+        present = ~np.isnan(vect)
+        ints = np.full(vect.shape, self._nan, dtype=np.int64)
+        ints[present] = vect[present].astype(np.int64)
+        return ints
+
     def substitute_values(self, vect):
         if not np.issubdtype(vect.dtype, np.integer):
             uniq = set(vect)
             uniq_floats = np.array(list(uniq), dtype=float)
-            uniq_ints = uniq_floats.astype(int)
+            uniq_ints = self._to_int(uniq_floats)
             nan = self._missing_id
             self.metadata = {
                 new: nan if isnan(as_float) else old
                 for old, as_float, new in zip(uniq, uniq_floats, uniq_ints)
             }
             self.arr = self.arr.astype(float)
-        return self.arr.astype(int), self.arr.dtype.type
+        return self._to_int(self.arr), self.arr.dtype.type
 
     def deep_copy(self):
         """
@@ -236,13 +257,15 @@ class OrdinalColumn(Column):
         """
         return OrdinalColumn(self.arr, metadata=self.metadata, name=self.name,
                              missing_id=self._missing_id, substitute=True,
-                             groupings=self._groupings, weights=self.weights)
+                             groupings=self._groupings, weights=self.weights,
+                             bridge_gaps=self._bridge_gaps)
 
     def __getitem__(self, key):
         new_weights = None if self.weights is None else self.weights[key]
         return OrdinalColumn(self.arr[key], metadata=self.metadata, name=self.name,
                              missing_id=self._missing_id, substitute=True,
-                             groupings=self._groupings, weights=new_weights)
+                             groupings=self._groupings, weights=new_weights,
+                             bridge_gaps=self._bridge_gaps)
 
     def __setitem__(self, key, value):
         self.arr[key] = value
@@ -258,10 +281,12 @@ class OrdinalColumn(Column):
     def possible_groupings(self):
         if self._possible_groups is None:
             ranges = sorted(self._groupings.items())
+            if self._bridge_gaps:
+                ranges = [r for r in ranges if r[0] != self._nan]
             candidates = zip(ranges[0:], ranges[1:])
             self._possible_groups = [
                 (k1, k2) for (k1, minmax1), (k2, minmax2) in candidates
-                if minmax1[1] == minmax2[0]
+                if self._bridge_gaps or minmax1[1] == minmax2[0]
             ]
             if self._nan in self.arr:
                 self._possible_groups += [

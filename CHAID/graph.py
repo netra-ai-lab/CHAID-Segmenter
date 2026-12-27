@@ -1,3 +1,4 @@
+# Modified from Rambatino/CHAID by the CHAID-Segmenter project. See NOTICE.
 import os
 import warnings
 from datetime import datetime
@@ -78,8 +79,13 @@ class Graph(object):
         self.tree = tree
 
     def render(self, path, view):
+        if Digraph is None:
+            raise ImportError(
+                "Rendering this graph needs optional packages. Install them with "
+                "`pip install 'chaid-segmenter[graph]'`."
+            )
         if path is None:
-            path = os.path.join("trees", "{:%Y-%m-%d %H:%M:%S}.gv".format(datetime.now()))
+            path = os.path.join("trees", "{:%Y-%m-%d %H-%M-%S}.gv".format(datetime.now()))
         with TemporaryDirectory() as self.tempdir:
             g = Digraph(
                 format="png",

@@ -51,6 +51,11 @@ def _wrap(text, width):
     return textwrap.fill(text, width=width, break_long_words=False, break_on_hyphens=False)
 
 
+def _plain(text):
+    """Escape ``$`` so matplotlib does not read data as a math formula."""
+    return text.replace("$", r"\$")
+
+
 class TreePlotter:
     """Render a fitted :class:`~chaid_segmenter.segmenter.ChaidSegmenter`."""
 
@@ -156,7 +161,7 @@ class TreePlotter:
             # place the label above its own child so siblings separate by the full
             # child spacing (no horizontal collision); centred vertically in the gap.
             mx, my = cx, (py + cy) / 2.0
-            ax.text(mx, my, branch_text[nid], ha="center", va="center",
+            ax.text(mx, my, _plain(branch_text[nid]), ha="center", va="center",
                     fontsize=branch_fontsize, zorder=2,
                     bbox=dict(boxstyle="round,pad=0.18", fc="white",
                               ec="#c7c7c7", lw=0.5))
@@ -174,7 +179,7 @@ class TreePlotter:
 
         overall = _fmt_rate(self.seg.overall_rate, self.seg.mode)
         ax.set_title(
-            "CHAID segmentation — {} (overall {})".format(self.seg.target, overall),
+            _plain("CHAID segmentation — {} (overall {})".format(self.seg.target, overall)),
             fontsize=node_fontsize + 3,
         )
 
