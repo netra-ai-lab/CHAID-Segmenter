@@ -9,7 +9,7 @@ modified copy of Rambatino/CHAID (Apache 2.0).
 pip install -e ".[segmenter-target,parquet,graph,test]"
 pytest                          # Tree.render's test is skipped without the Graphviz `dot` program
 python examples/dpd_segmentation.py
-python assets/make_figure.py    # redraws the README figure
+python assets/make_figures.py   # redraws the README figures; pass a folder with Kantumruy Pro .ttf files
 ```
 
 ## Rules

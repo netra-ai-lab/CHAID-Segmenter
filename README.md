@@ -38,9 +38,9 @@ table -> bin numeric columns -> CHAID tree -> segments (rule, rate, population, 
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/netra-ai-lab/CHAID-Segmenter/main/assets/segmentation-tree.png" width="1000" alt="A CHAID tree that splits 8,000 synthetic loans by score, age and bank" />
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/CHAID-Segmenter/main/assets/segment-ranking.png" width="900" alt="Bar chart of eight loan segments ranked by the share of loans 90 days late, from 48.3% for score under 550 and age under 25 down to 10.7%, against 24.3% overall" />
 </p>
-<p align="center"><i>Figure 1: The tree for the synthetic loan book in <code>examples/dpd_segmentation.py</code>. Each box is a group of loans, each label is the choice that leads to it, and a darker colour means a higher rate.</i></p>
+<p align="center"><i>Figure 1: The segments found in the synthetic loan book in <code>examples/dpd_segmentation.py</code>, highest rate first. Age limits are rounded.</i></p>
 
 - **Automatic binning.** Supervised, equal width, equal frequency, or your own cut points, chosen per column.
 - **Two kinds of target.** The rate of an event (binary) or the mean of a number (continuous).
@@ -151,6 +151,13 @@ seg = ChaidSegmenter.from_csv("loan_book.csv", "dpd90", ["age", "score", "bank"]
 
 `seg.segments()` returns the same as `Segment` objects, with `node_id`, `description`, `rate`, `population`, `population_pct`, `lift` and `rules`.
 
+The same segments, drawn by size:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/CHAID-Segmenter/main/assets/segment-map.png" width="900" alt="Column chart where each segment's width is its share of loans and its height is its late rate, with the score, age and bank splits shown underneath" />
+</p>
+<p align="center"><i>Figure 2: Read the rows under the columns from top to bottom to follow the splits. Loans with a score under 550 are 46% of the book but 61% of the late loans.</i></p>
+
 ### 4.2 Score new rows
 
 ```python
@@ -170,7 +177,9 @@ A row that fits no segment, for example because of a category the tree never saw
 
 ### 4.3 Draw it, or draw your own
 
-`seg.plot("tree.png")` saves the chart. It accepts `figsize`, `cmap`, `dpi`, `node_fontsize`, `branch_fontsize` and `max_branch_categories`. Figure 1 uses `cmap="blend:#fbd5bd,#e75f1b,#4f2724"`.
+`seg.plot("tree.png")` draws the tree as boxes and branches. It accepts `figsize`, `cmap`, `dpi`, `node_fontsize`, `branch_fontsize` and `max_branch_categories`.
+
+Figures 1 and 2 are custom charts made from `seg.tree_frame()`. The code is in [`assets/make_figures.py`](https://github.com/netra-ai-lab/CHAID-Segmenter/blob/main/assets/make_figures.py).
 
 For your own chart, `seg.tree_frame()` returns every node as a DataFrame row, and `seg.tree_dict()` returns the tree as nested dicts, ready for `json.dumps`. Both include the position (`x`, `y`) of each node. Some of the columns:
 
